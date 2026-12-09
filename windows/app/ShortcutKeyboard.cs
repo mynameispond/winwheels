@@ -147,7 +147,14 @@ namespace MouseWheels
                     input.Add(Press(modifier.Default));
                 }
             }
-            input.Add(Press(shortcut.Key));
+            KeyboardInput mainKey = Press(shortcut.Key);
+            if (shortcut.IsNumpad)
+            {
+                mainKey.ScanCode = Shortcut.NumpadScanCode(shortcut.Key);
+                // Keep the recorded navigation virtual key even if Num Lock changes before replay.
+                mainKey.Flags = shortcut.Key == Keys.Enter ? Extended | UseScanCode : 0;
+            }
+            input.Add(mainKey);
             for (int index = input.Count - 1; index >= 0; index--)
             {
                 input.Add(Release(input[index]));

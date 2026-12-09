@@ -16,8 +16,11 @@ internal static class WheelArtwork
             var centerWeights = new float[WheelGeometry.SlotCount + 1];
             if (selected is int slot) { highlights[slot] = 1f; }
             centerWeights[selected ?? WheelMotion.IdleLabel] = 1f;
+            using var foreground = new Bitmap(bitmap.Width, bitmap.Height, PixelFormat.Format32bppPArgb);
             using Bitmap? shadow = highContrast ? null : CreateShadow(wheel, 1f);
-            Draw(bitmap, wheel, options, selected, highlights, centerWeights, highContrast, light, true, backdrop, shadow, icons);
+            if (highContrast) { backdrop = null; }
+            Draw(foreground, wheel, options, selected, highlights, centerWeights, highContrast, light, true, backdrop != null, icons);
+            Composite(bitmap, wheel, foreground, backdrop, shadow, 1f);
             return bitmap;
         }
         catch
@@ -45,13 +48,12 @@ internal static class WheelArtwork
 
     internal static void Draw(Bitmap bitmap, WheelGeometry wheel, string[] options, int? selected,
         ReadOnlySpan<float> highlights, ReadOnlySpan<float> centerWeights, bool highContrast, bool light,
-        bool scaleHighlights, Bitmap? backdrop, Bitmap? shadow, WheelIcon?[]? icons)
+        bool scaleHighlights, bool translucent, WheelIcon?[]? icons)
     {
         using Graphics graphics = Graphics.FromImage(bitmap);
         graphics.Clear(Color.Transparent);
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
         graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-        if (highContrast) { backdrop = null; }
         float size = wheel.OuterRadius * 2;
         float unit = size / WheelGeometry.DiameterAt96Dpi;
         float center = wheel.Bounds.Width / 2;
@@ -62,7 +64,7 @@ internal static class WheelArtwork
         Color hintColor = light ? Color.FromArgb(55, 61, 70) : Color.FromArgb(213, 217, 223);
         using var systemBackground = new SolidBrush(SystemColors.Window);
         using var systemAccent = new SolidBrush(SystemColors.Highlight);
-        Color material = backdrop != null
+        Color material = translucent
             ? light ? WithOpacity(Color.White, 0.16f) : WithOpacity(Color.Black, 0.18f)
             : light ? Color.FromArgb(244, 245, 247) : Color.FromArgb(30, 32, 36);
         using var glass = new SolidBrush(material);
@@ -118,12 +120,6 @@ internal static class WheelArtwork
             DrawGlyphs(glyphs, color, 1f);
         }
 
-        if (!highContrast && shadow != null) { graphics.DrawImageUnscaled(shadow, Point.Empty); }
-        if (backdrop != null)
-        {
-            using var frost = new TextureBrush(backdrop, WrapMode.Clamp);
-            graphics.FillEllipse(frost, Circle(outer));
-        }
         graphics.FillEllipse(highContrast ? systemBackground : glass, Circle(outer));
         if (highContrast) { graphics.DrawEllipse(systemEdge, Circle(outer)); }
         float labelRadius = outer * 0.69f;
@@ -200,6 +196,34 @@ internal static class WheelArtwork
         if (centerWeights[WheelMotion.IdleLabel] > 0f)
         {
             DrawLabel("Move to an action", titleFont, idleBounds, titleText, centerWeights[WheelMotion.IdleLabel]);
+        }
+    }
+
+    internal static void Composite(Bitmap bitmap, WheelGeometry wheel, Bitmap foreground, Bitmap? backdrop, Bitmap? shadow, float scale)
+    {
+        using Graphics graphics = Graphics.FromImage(bitmap);
+        graphics.Clear(Color.Transparent);
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        graphics.InterpolationMode = InterpolationMode.HighQualityBilinear;
+        float center = wheel.Bounds.Width / 2;
+        float inset = center * (1f - scale);
+        var destination = new RectangleF(inset, inset, bitmap.Width * scale, bitmap.Height * scale);
+        var source = new RectangleF(0, 0, bitmap.Width, bitmap.Height);
+
+        if (shadow != null) { DrawScaled(shadow); }
+        if (backdrop != null)
+        {
+            using var frost = new TextureBrush(backdrop, WrapMode.Clamp);
+            // The ellipse scales with the wheel while the texture stays in desktop coordinates.
+            float radius = wheel.OuterRadius * scale;
+            graphics.FillEllipse(frost, center - radius, center - radius, 2 * radius, 2 * radius);
+        }
+        DrawScaled(foreground);
+
+        void DrawScaled(Bitmap layer)
+        {
+            if (scale == 1f) { graphics.DrawImageUnscaled(layer, Point.Empty); }
+            else { graphics.DrawImage(layer, destination, source, GraphicsUnit.Pixel); }
         }
     }
 }

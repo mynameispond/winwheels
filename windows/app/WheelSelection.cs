@@ -36,10 +36,19 @@ internal readonly record struct WheelGeometry(Rectangle Bounds, float OuterRadiu
         }
 
         double angleFromNorth = Math.Atan2(x, -y);
-        int sector = (int)Math.Floor(angleFromNorth / SectorAngle + 0.5);
+        int sector = SectorNearAngle(angleFromNorth);
         if (Math.Abs(angleFromNorth - sector * SectorAngle) > WedgeHalfAngle) { return null; }
         return (sector + SlotCount) % SlotCount;
     }
+
+    internal int SectorAt(Point position)
+    {
+        Point center = Center;
+        double angle = Math.Atan2((double)position.X - center.X, (double)center.Y - position.Y);
+        return (SectorNearAngle(angle) + SlotCount) % SlotCount;
+    }
+
+    private static int SectorNearAngle(double angle) => (int)Math.Floor(angle / SectorAngle + 0.5);
 
     internal GraphicsPath CreateSectorPath(int slot)
     {

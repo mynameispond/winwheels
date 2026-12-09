@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
@@ -26,7 +25,7 @@ internal sealed class WheelOverlay : NativeWindow, IDisposable
     private WheelCursorWindow? cursorWindow;
     private WheelFrame presentedFrame;
     private DispatcherQueueTimer? timer;
-    private Bitmap? backdrop, shadow, artwork, scaledArtwork;
+    private Bitmap? backdrop, shadow, artwork, composite;
     private string[]? labels;
     private WheelIcon?[]? icons;
     private int? paintedSelection;
@@ -53,10 +52,10 @@ internal sealed class WheelOverlay : NativeWindow, IDisposable
     internal WheelGeometry Open(Rectangle screen, IReadOnlyList<MouseAction> actions)
     {
         WheelFrame? previous = motion is { IsClosing: true } ? presentedFrame : null;
-        bool reuseBackdrop = previous.HasValue && hostScreen == screen;
+        bool reuseGeometry = previous.HasValue && hostScreen == screen;
         try
         {
-            if (reuseBackdrop)
+            if (reuseGeometry)
             {
                 artwork?.Dispose();
                 artwork = null;
@@ -91,12 +90,18 @@ internal sealed class WheelOverlay : NativeWindow, IDisposable
             var uiSettings = new UISettings();
             light = !highContrast && uiSettings.GetColorValue(UIColorType.Background).G >= 128;
             bool useGlass = !highContrast && (transparencyEffectsEnabled ?? uiSettings.AdvancedEffectsEnabled);
-            if (!useGlass)
+            backdrop?.Dispose();
+            backdrop = null;
+            if (useGlass)
             {
-                backdrop?.Dispose();
-                backdrop = null;
+                if (reuseGeometry)
+                {
+                    // Keep the presented frame for reopening while taking the old wheel out of the capture.
+                    ShowWindow(Handle, 0);
+                    DwmFlush();
+                }
+                backdrop = FrostedBackdrop.Capture(wheel.Bounds, dpiScale);
             }
-            else if (!reuseBackdrop) { backdrop = FrostedBackdrop.Capture(wheel.Bounds, dpiScale); }
             if (!highContrast) { shadow ??= WheelArtwork.CreateShadow(wheel, dpiScale); }
             cursorWindow ??= new WheelCursorWindow();
             cursorWindow.Prepare(wheel, actions);
@@ -117,8 +122,8 @@ internal sealed class WheelOverlay : NativeWindow, IDisposable
         }
     }
 
-    internal int? Select(Point position) => motion is { IsClosing: false } && presentedFrame.Opacity > 0
-        ? wheel.Select(position, presentedFrame.Scale) : null;
+    internal int? Select(Point position) => motion is { IsClosing: false } && cursorWindow?.Contains(position) == true
+        ? wheel.SectorAt(position) : null;
 
     internal void Highlight(int? slot)
     {
@@ -165,8 +170,8 @@ internal sealed class WheelOverlay : NativeWindow, IDisposable
         backdrop = null;
         artwork?.Dispose();
         artwork = null;
-        scaledArtwork?.Dispose();
-        scaledArtwork = null;
+        composite?.Dispose();
+        composite = null;
     }
 
     private static double Now() => Stopwatch.GetTimestamp() * (1000d / Stopwatch.Frequency);
@@ -216,36 +221,19 @@ internal sealed class WheelOverlay : NativeWindow, IDisposable
         {
             artwork ??= new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
             WheelArtwork.Draw(artwork, wheel, labels!, current.Selected, current.Highlights, current.CenterWeights,
-                highContrast, light, current.Enabled, backdrop, shadow, icons);
+                highContrast, light, current.Enabled, backdrop != null, icons);
             paintedSelection = current.Selected;
             current.Highlights.CopyTo(paintedHighlights);
             current.CenterWeights.CopyTo(paintedCenter);
         }
 
-        Bitmap bitmap = artwork!;
-        if (frame.Scale != 1f)
+        if (composite == null || artworkChanged || presentedFrame.Scale != frame.Scale)
         {
-            if (scaledArtwork == null || artworkChanged || presentedFrame.Scale != frame.Scale)
-            {
-                scaledArtwork ??= new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
-                using Graphics graphics = Graphics.FromImage(scaledArtwork);
-                graphics.Clear(Color.Transparent);
-                graphics.InterpolationMode = InterpolationMode.HighQualityBilinear;
-                float width = size.Width * frame.Scale;
-                float height = size.Height * frame.Scale;
-                var destination = new RectangleF(size.Width / 2 * (1f - frame.Scale),
-                    size.Height / 2 * (1f - frame.Scale), width, height);
-                graphics.DrawImage(bitmap, destination, new RectangleF(0, 0, size.Width, size.Height), GraphicsUnit.Pixel);
-            }
-            bitmap = scaledArtwork;
-        }
-        else if (scaledArtwork != null)
-        {
-            scaledArtwork.Dispose();
-            scaledArtwork = null;
+            composite ??= new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
+            WheelArtwork.Composite(composite, wheel, artwork!, backdrop, highContrast ? null : shadow, frame.Scale);
         }
 
-        Present(bitmap, (byte)Math.Round(255 * frame.Opacity));
+        Present(composite, (byte)Math.Round(255 * frame.Opacity));
         presentedFrame = frame;
     }
 
@@ -308,6 +296,9 @@ internal sealed class WheelOverlay : NativeWindow, IDisposable
 
     [DllImport("user32.dll")]
     private static extern bool ShowWindow(nint window, int command);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmFlush();
 
     [DllImport("user32.dll")]
     private static extern bool SystemParametersInfoW(uint action, uint parameter, [MarshalAs(UnmanagedType.Bool)] out bool value, uint flags);

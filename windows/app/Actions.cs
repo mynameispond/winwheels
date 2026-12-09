@@ -80,6 +80,9 @@ namespace MouseWheels
             ? string.IsNullOrWhiteSpace(action.Name) ? action.Argument : action.Name.Trim()
             : ById[action.Id].Option.Label;
 
+        internal static Shortcut[] KeysFor(MouseAction action) => action.Id == "keys"
+            ? ParseKeys(action.Argument) : ById[action.Id].Keys;
+
         private static Preset KeysPreset(string id, string label, string group, string keys)
         {
             return new Preset(new ActionOption(id, label, group), ParseKeys(keys));
@@ -164,6 +167,13 @@ namespace MouseWheels
                 }
 
                 string keyName = chord[chord.Length - 1];
+                string compactName = keyName.Replace(" ", "");
+                if (compactName.StartsWith("Numpad", StringComparison.OrdinalIgnoreCase)
+                    && TryParseKey(compactName[6..], out Keys numpadKey) && Shortcut.NumpadScanCode(numpadKey) != 0)
+                {
+                    result[index] = new Shortcut(modifiers, numpadKey, IsNumpad: true);
+                    continue;
+                }
                 if (!TryParseKey(keyName, out Keys key))
                 {
                     throw new FormatException("Choose a main key for every chord, for example Ctrl+K, Ctrl+C.");
@@ -216,12 +226,13 @@ namespace MouseWheels
             if (shortcut.Modifiers.HasFlag(ShortcutModifiers.Alt)) { tokens.Add("Alt"); }
             if (shortcut.Modifiers.HasFlag(ShortcutModifiers.Shift)) { tokens.Add("Shift"); }
             if (shortcut.Modifiers.HasFlag(ShortcutModifiers.Windows)) { tokens.Add("Win"); }
-            tokens.Add(shortcut.Key switch
+            string keyName = shortcut.Key switch
             {
                 >= Keys.D0 and <= Keys.D9 => ((int)(shortcut.Key - Keys.D0)).ToString(),
                 Keys.OemPeriod => ".",
                 _ => shortcut.Key.ToString(),
-            });
+            };
+            tokens.Add(shortcut.IsNumpad ? $"Numpad {keyName}" : keyName);
             return string.Join("+", tokens);
         }
 
@@ -230,10 +241,6 @@ namespace MouseWheels
             if (action.Id == "none")
             {
                 return true;
-            }
-            if (action.Id == "keys")
-            {
-                return ShortcutKeyboard.Send(ParseKeys(action.Argument), activation);
             }
             if (action.LaunchesShell)
             {
@@ -246,7 +253,7 @@ namespace MouseWheels
                 catch (Win32Exception) { return false; }
                 catch (InvalidOperationException) { return false; }
             }
-            return ShortcutKeyboard.Send(ById[action.Id].Keys, activation);
+            return ShortcutKeyboard.Send(KeysFor(action), activation);
         }
     }
 }

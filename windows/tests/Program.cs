@@ -32,6 +32,8 @@ internal static class Program
             ("Invalid settings and arguments fail without replacing the file", CheckInvalidSettings),
             ("Win+period uses the Windows key and punctuation virtual key", CheckWindowsPeriod),
             ("Recording tracks Win chords, repeats, multiple steps and key releases", CheckShortcutRecording),
+            ("Key sequences preserve the difference between keyboard Enter and Numpad Enter", CheckNumpadEnter),
+            ("Key sequences preserve the difference between keypad navigation and arrow keys", CheckNumpadNavigation),
             ("The wheel composites the specified theme tints over one glass layer", CheckWheelGlass),
             ("Gaussian blur preserves large colored regions and suppresses fine detail", CheckBackdropBlur),
             ("Wheel motion closes without a rebound and honors interrupted and reduced motion", CheckWheelMotion),
@@ -59,15 +61,23 @@ internal static class Program
                     CheckDesktop();
                     Console.WriteLine("PASS Windows overlay geometry and foreground preservation");
                     await CheckWheelCursor();
-                    Console.WriteLine("PASS The pointing hand appears only on assigned sectors and restores on release");
+                    Console.WriteLine("PASS Wheel selection matches the native hand region through sector edges and restores the cursor on release");
                     await CheckAnimatedOverlay();
                     Console.WriteLine("PASS Wheel center stays click-through and the wheel can reopen during fade-out");
+                    await CheckReopenedBackdrop();
+                    Console.WriteLine("PASS Reopening during fade-out captures the new backdrop and keeps the last frame's motion");
+                    await CheckBackdropPositionDuringZoom();
+                    Console.WriteLine("PASS The glass samples the same desktop pixels throughout zoom");
                     await CheckDesktopBackdrop();
                     Console.WriteLine("PASS Windows wheel shows the blurred test window or an opaque surface according to Transparency effects");
                     CheckMalformedStartup();
                     Console.WriteLine("PASS Malformed settings startup preserves the file and passes buttons through");
                     await CheckSettingsPages(args.Contains("--hotkey-input"));
                     Console.WriteLine("PASS WinUI settings button selection and command details survive switching pages and saving");
+                    await CheckSaveWithUnavailableHotkey();
+                    Console.WriteLine("PASS An unchanged unavailable hotkey does not block edits and a new conflict still rejects the save");
+                    await CheckActionConflictWithWheelHotkey();
+                    Console.WriteLine("PASS A registered wheel hotkey stops matching commands with a specific warning");
                     await CheckSettingsFooter();
                     Console.WriteLine("PASS Long status messages wrap without hiding the WinUI save button");
                     await CheckWheelWorkflow();
@@ -82,6 +92,8 @@ internal static class Program
                         Console.WriteLine("PASS Native keyboard wheel executes the selected shortcut on release of Win, Alt, or the main key");
                         await CheckPlainTextPasteShortcut();
                         Console.WriteLine("PASS Paste as plain text sends one Ctrl+Shift+V chord to the foreground app");
+                        await CheckNumpadPlayback();
+                        Console.WriteLine("PASS Windows receives distinct Enter and navigation keys from the main keyboard and keypad");
                     }
                 }
                 catch (Exception error) { failure = ExceptionDispatchInfo.Capture(error); }
@@ -234,10 +246,89 @@ internal static class Program
         contender.Apply([three]);
         Throws<IOException>(() => existing.Apply([one], () => throw new IOException("Save failed.")));
         Throws<InvalidDataException>(() => contender.Apply([two]));
-        Equal(true, existing.Apply([one, two, three], allowConflicts: true)?.Contains("Third") == true);
+        Equal(true, existing.Apply([one, two, three], allowConflict: _ => true)?.Contains("Third") == true);
         existing.Apply([two, one]);
         existing.Apply([]);
         contender.Apply([one, two, three]);
+    }
+
+    private static async Task CheckNumpadPlayback()
+    {
+        using var target = new Form { Text = "MouseWheels keypad test", TopMost = true };
+        using var input = new NumpadTestInput { Dock = DockStyle.Top };
+        target.Controls.Add(input);
+        target.Show();
+        FocusTestWindow(target.Handle);
+        input.Focus();
+        await WaitFor(() => GetForegroundWindow() == target.Handle && input.Focused);
+        Equal(true, ActionCatalog.Run(new MouseAction("keys", "Enter, Numpad Enter, Up, Numpad Up")));
+        await WaitFor(() => input.KeyPresses.Count >= 4);
+        Equal(true, input.KeyPresses.SequenceEqual(new[] { (Keys.Enter, false), (Keys.Enter, true), (Keys.Up, true), (Keys.Up, false) }));
+    }
+
+    private sealed class NumpadTestInput : TextBox
+    {
+        internal List<(Keys Key, bool Extended)> KeyPresses { get; } = [];
+
+        protected override bool IsInputKey(Keys keyData) => keyData is Keys.Enter or Keys.Up || base.IsInputKey(keyData);
+
+        protected override void WndProc(ref Message message)
+        {
+            Keys key = (Keys)(int)message.WParam;
+            if (message.Msg == 0x0100 && key is Keys.Enter or Keys.Up)
+            {
+                KeyPresses.Add((key, (message.LParam.ToInt64() & (1L << 24)) != 0));
+            }
+            base.WndProc(ref message);
+        }
+    }
+
+    private static async Task CheckSaveWithUnavailableHotkey()
+    {
+        const System.Reflection.BindingFlags privateInstance = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var original = new Shortcut(ShortcutModifiers.Control | ShortcutModifiers.Alt | ShortcutModifiers.Shift, Keys.F20);
+        var changed = original with { Key = Keys.F21 };
+        foreach (bool paused in new[] { false, true })
+        {
+            using var temporary = new TempSettings();
+            var source = WheelSettings.Defaults();
+            source.Wheels[0] = source.Wheels[0] with { Hotkey = ActionCatalog.FormatKeys([original]) };
+            WheelSettings.Save(temporary.Path, source);
+
+            using var otherApp = new WheelHotkeys((_, _) => false, _ => { });
+            WheelHotkey reserved = new(Guid.NewGuid(), "Other app", original);
+            WheelHotkey otherReserved = new(Guid.NewGuid(), "Other app", changed);
+            if (!paused) { otherApp.Apply([reserved, otherReserved]); }
+            using var app = new WheelApplication(temporary.Path, (_, _) => true);
+            if (paused)
+            {
+                typeof(WheelApplication).GetMethod("TogglePause", privateInstance)!.Invoke(app, null);
+                otherApp.Apply([reserved, otherReserved]);
+            }
+
+            var settings = (SettingsWindow)typeof(WheelApplication).GetField("settingsWindow", privateInstance)!.GetValue(app)!;
+            await Task.Yield();
+            settings.Content.UpdateLayout();
+            var controls = Descendants(settings.Content).ToArray();
+            var wheelName = controls.OfType<UiControls.TextBox>().Single(box => AutomationProperties.GetName(box) == "Wheel name");
+            var hotkey = controls.OfType<UiControls.TextBox>().Single(box => AutomationProperties.GetName(box) == "Wheel keyboard hotkey");
+            var save = controls.OfType<UiControls.Button>().Single(button => Equals(button.Content, "Save changes"));
+            bool HasStatus(string text) => controls.OfType<UiControls.TextBlock>().Any(block => block.Text.Contains(text, StringComparison.Ordinal));
+
+            wheelName.Text = "Updated name";
+            await InvokeButton(save);
+            var saved = WheelSettings.Load(temporary.Path).Wheels[0];
+            Equal("Updated name", saved.Name);
+            Equal<Shortcut?>(original, saved.GetHotkey());
+            Equal(true, HasStatus("Changes saved."));
+            Equal(true, HasStatus("Windows could not reserve"));
+
+            wheelName.Text = "Rejected name";
+            hotkey.Text = ActionCatalog.FormatKeys([changed]);
+            await InvokeButton(save);
+            Equal("Updated name", WheelSettings.Load(temporary.Path).Wheels[0].Name);
+            Equal(true, HasStatus("Could not save settings."));
+        }
     }
 
     private static async Task CheckWindowsHotkeyInput()
@@ -318,6 +409,45 @@ internal static class Program
             Console.WriteLine($"  Tested {hotkeyText} on the Windows desktop.");
         }
         finally { Cursor.Position = previousPointer; }
+    }
+
+    private static async Task CheckActionConflictWithWheelHotkey()
+    {
+        const System.Reflection.BindingFlags privateInstance = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        using var temporary = new TempSettings();
+        var command = new MouseAction("keys", "A, Ctrl+Alt+Shift+F22");
+        var wheel = WheelDefinition.Empty("Conflicting wheel") with { Hotkey = "Ctrl+Alt+Shift+F22" };
+        wheel.Slots[0] = command;
+        var source = new WheelSettings
+        {
+            Wheels = [wheel], ButtonFour = new(), ButtonFive = new(MouseBindingMode.Action, Action: command),
+        };
+        WheelSettings.Save(temporary.Path, source);
+        var dispatched = new List<MouseAction>();
+        using var app = new WheelApplication(temporary.Path, (action, _) => { dispatched.Add(action); return true; });
+        var settings = (SettingsWindow)typeof(WheelApplication).GetField("settingsWindow", privateInstance)!.GetValue(app)!;
+        nint window = WinRT.Interop.WindowNative.GetWindowHandle(settings);
+        FocusTestWindow(window);
+        await WaitFor(() => GetForegroundWindow() == window);
+
+        Point origin = Cursor.Position;
+        Equal(true, app.HandleButton(5, true, origin));
+        Equal(true, app.HandleButton(5, false, origin));
+        await Task.Yield();
+        Equal(0, dispatched.Count);
+
+        var controls = Descendants(settings.Content).ToArray();
+        var save = controls.OfType<UiControls.Button>().Single(button => Equals(button.Content, "Save changes"));
+        await InvokeButton(save);
+        Equal(true, controls.OfType<UiControls.TextBlock>().Any(block => block.Text.Contains("Changes saved.")
+            && block.Text.Contains("Conflicting wheel") && block.Text.Contains("Ctrl+Alt+Shift+F22")));
+
+        controls.OfType<UiControls.TextBox>().Single(box => AutomationProperties.GetName(box) == "Wheel keyboard hotkey").Text = "";
+        await InvokeButton(save);
+        Equal(true, app.HandleButton(5, true, origin));
+        Equal(true, app.HandleButton(5, false, origin));
+        await WaitFor(() => dispatched.Count == 1);
+        Equal(command, dispatched.Single());
     }
 
     private static Shortcut FindAvailableTestHotkey()
@@ -448,6 +578,58 @@ internal static class Program
         }
         Equal(ActionCatalog.MaxKeyChords, limit.Chords.Count);
         Equal(new Shortcut(ShortcutModifiers.None, Keys.Enter), limit.Chords[^1]);
+    }
+
+    private static void CheckNumpadEnter()
+    {
+        var recording = new ShortcutRecordingState();
+        recording.HandleKey(Keys.Enter, true, 0x1C);
+        recording.HandleKey(Keys.Enter, false, 0x1C);
+        recording.HandleKey(Keys.Enter, true, 0x1C, extended: true);
+        recording.HandleKey(Keys.Enter, false, 0x1C, extended: true);
+
+        string text = ActionCatalog.FormatKeys(recording.Chords);
+        Equal("Enter, Numpad Enter", text);
+        var sequence = ActionCatalog.ParseKeys(text);
+        Equal(true, sequence.SequenceEqual(recording.Chords));
+        var regular = ShortcutKeyboard.BuildInput(sequence[0], ShortcutModifiers.None);
+        var keypad = ShortcutKeyboard.BuildInput(sequence[1], ShortcutModifiers.None);
+        Equal((ushort)Keys.Enter, regular[0].VirtualKey);
+        Equal(0u, regular[0].Flags);
+        Equal((ushort)Keys.Enter, keypad[0].VirtualKey);
+        Equal((ushort)0x1C, keypad[0].ScanCode);
+        Equal(9u, keypad[0].Flags);
+        Equal(11u, keypad[1].Flags);
+        Equal(true, ActionCatalog.TryValidate(new MouseAction("keys", "Ctrl+Numpad Enter"), out _));
+        using var temporary = new TempSettings();
+        var settings = WheelSettings.Defaults();
+        settings.Wheels[0].Slots[0] = new MouseAction("keys", text);
+        WheelSettings.Save(temporary.Path, settings);
+        Equal(text, WheelSettings.Load(temporary.Path).Wheels[0].Slots[0].Argument);
+        Throws<InvalidDataException>(() => (settings.Wheels[0] with { Hotkey = "Ctrl+Numpad Enter" }).GetHotkey());
+    }
+
+    private static void CheckNumpadNavigation()
+    {
+        var navigation = new ShortcutRecordingState();
+        navigation.HandleKey(Keys.Up, true, 0x48, extended: true);
+        navigation.HandleKey(Keys.Up, false, 0x48, extended: true);
+        navigation.HandleKey(Keys.Up, true, 0x48);
+        navigation.HandleKey(Keys.Up, false, 0x48);
+        navigation.HandleKey(Keys.NumPad8, true, 0x48);
+        navigation.HandleKey(Keys.NumPad8, false, 0x48);
+        string text = ActionCatalog.FormatKeys(navigation.Chords);
+        Equal("Up, Numpad Up, NumPad8", text);
+        Shortcut[] parsed = ActionCatalog.ParseKeys(text);
+        Equal(true, parsed.SequenceEqual(navigation.Chords));
+        var regular = ShortcutKeyboard.BuildInput(parsed[0], ShortcutModifiers.None);
+        var keypad = ShortcutKeyboard.BuildInput(parsed[1], ShortcutModifiers.None);
+        Equal(1u, regular[0].Flags);
+        Equal(0u, keypad[0].Flags);
+        Equal(2u, keypad[1].Flags);
+        Equal((ushort)0x48, keypad[0].ScanCode);
+        Equal((ushort)Keys.Up, keypad[0].VirtualKey);
+        Throws<FormatException>(() => ActionCatalog.ParseKeys("Numpad A"));
     }
 
     private static void CheckWheelMotion()
@@ -826,6 +1008,7 @@ internal static class Program
         Point assigned = Offset(90), empty = Offset(315), gap = Offset(22.5);
         try
         {
+            CheckSelectionMatchesCursorRegion(overlay, wheel, WindowFromPoint(assigned));
             foreach (Point point in new[] { wheel.Center, gap, empty })
             {
                 Cursor.Position = point;
@@ -845,6 +1028,118 @@ internal static class Program
             await WaitFor(() => CurrentCursor() == Cursors.IBeam.Handle);
         }
         finally { Cursor.Position = previousPointer; }
+    }
+
+    private static void CheckSelectionMatchesCursorRegion(WheelOverlay overlay, WheelGeometry wheel, nint pointerWindow)
+    {
+        nint region = CreateRectRgn(0, 0, 0, 0);
+        if (region == 0) { throw new InvalidOperationException("Could not allocate the test region."); }
+        try
+        {
+            Equal(true, GetWindowRgn(pointerWindow, region) > 1);
+            for (int y = 0; y < wheel.Bounds.Height; y++)
+            {
+                for (int x = 0; x < wheel.Bounds.Width; x++)
+                {
+                    Point point = new(wheel.Bounds.Left + x, wheel.Bounds.Top + y);
+                    bool hasHand = PtInRegion(region, x, y);
+                    int? selected = overlay.Select(point);
+                    if (hasHand != selected.HasValue)
+                    {
+                        throw new InvalidOperationException($"Point {point}: hand={hasHand}, selection={selected?.ToString() ?? "none"}.");
+                    }
+                }
+            }
+        }
+        finally { DeleteObject(region); }
+    }
+
+    private static async Task CheckReopenedBackdrop()
+    {
+        Rectangle screen = Screen.FromPoint(Cursor.Position).Bounds;
+        Point center = new(screen.Left + screen.Width / 2, screen.Top + screen.Height / 2);
+        using var underlay = new Form
+        {
+            TopMost = true, StartPosition = FormStartPosition.Manual, FormBorderStyle = FormBorderStyle.None,
+            ShowInTaskbar = false, Bounds = new Rectangle(center.X - 440, center.Y - 440, 880, 880), BackColor = Color.Red,
+        };
+        underlay.Show();
+        underlay.Refresh();
+        await Task.Yield();
+        DwmFlush();
+        using var overlay = new WheelOverlay(animationsEnabled: true, transparencyEffectsEnabled: true);
+        var toolbar = WheelSettings.Defaults().Wheels[0].Slots;
+        const System.Reflection.BindingFlags privateInstance = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var backdrop = typeof(WheelOverlay).GetField("backdrop", privateInstance)!;
+        var frame = typeof(WheelOverlay).GetField("presentedFrame", privateInstance)!;
+        WheelFrame PresentedFrame() => (WheelFrame)frame.GetValue(overlay)!;
+        Color BackdropCenter()
+        {
+            var bitmap = (Bitmap)backdrop.GetValue(overlay)!;
+            return bitmap.GetPixel(bitmap.Width / 2, bitmap.Height / 2);
+        }
+
+        overlay.Open(screen, toolbar);
+        await WaitFor(() => PresentedFrame().Opacity >= 0.9f);
+        Equal(Color.Red.ToArgb(), BackdropCenter().ToArgb());
+        overlay.FadeOut(null);
+        WheelFrame beforeReopen = PresentedFrame();
+        underlay.BackColor = Color.Blue;
+        underlay.Refresh();
+        DwmFlush();
+
+        overlay.Open(screen, toolbar);
+        Equal(Color.Blue.ToArgb(), BackdropCenter().ToArgb());
+        Equal(beforeReopen.Scale, PresentedFrame().Scale);
+        Equal(beforeReopen.Opacity, PresentedFrame().Opacity);
+    }
+
+    private static async Task CheckBackdropPositionDuringZoom()
+    {
+        Rectangle screen = Screen.FromPoint(Cursor.Position).Bounds;
+        Point center = new(screen.Left + screen.Width / 2, screen.Top + screen.Height / 2);
+        const int extent = 900;
+        using var underlay = new Form
+        {
+            TopMost = true, StartPosition = FormStartPosition.Manual, FormBorderStyle = FormBorderStyle.None,
+            ShowInTaskbar = false, Bounds = new Rectangle(center.X - extent / 2, center.Y - extent / 2, extent, extent),
+            BackColor = Color.Red,
+        };
+        underlay.Show();
+        await Task.Yield();
+        using var overlay = new WheelOverlay(animationsEnabled: true, transparencyEffectsEnabled: true);
+        var slots = WheelDefinition.Empty("Glass test").Slots;
+        WheelGeometry wheel = overlay.Open(screen, slots);
+        overlay.Hide();
+
+        int boundary = underlay.ClientSize.Width / 2 + (int)(wheel.OuterRadius * 0.45f);
+        underlay.Paint += (_, e) => e.Graphics.FillRectangle(Brushes.Blue, boundary, 0,
+            underlay.ClientSize.Width - boundary, underlay.ClientSize.Height);
+        underlay.Refresh();
+        DwmFlush();
+        overlay.Open(screen, slots);
+
+        const System.Reflection.BindingFlags privateInstance = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var motion = (WheelMotion)typeof(WheelOverlay).GetField("motion", privateInstance)!.GetValue(overlay)!;
+        var paint = typeof(WheelOverlay).GetMethod("Paint", privateInstance)!;
+        int y = center.Y - (int)(wheel.OuterRadius * 0.10f);
+        int redX = center.X + (int)(wheel.OuterRadius * 0.35f);
+        int blueX = center.X + (int)(wheel.OuterRadius * 0.60f);
+        using var row = new Bitmap(blueX - redX + 1, 1);
+        foreach (float scale in new[] { 1f, 0.70f, 1.10f })
+        {
+            paint.Invoke(overlay, [motion, new WheelFrame(1f, scale, true)]);
+            DwmFlush();
+            using (Graphics graphics = Graphics.FromImage(row))
+            {
+                graphics.CopyFromScreen(new Point(redX, y), Point.Empty, row.Size);
+            }
+            Color red = row.GetPixel(0, 0), blue = row.GetPixel(row.Width - 1, 0);
+            if (red.R - red.B <= 40 || blue.B - blue.R <= 40)
+            {
+                throw new InvalidOperationException($"Glass did not line up with the desktop at scale {scale:F2}. Red side {red}, blue side {blue}.");
+            }
+        }
     }
 
     private static nint CurrentCursor()
@@ -925,7 +1220,7 @@ internal static class Program
         WheelSettings source = WheelSettings.Defaults();
         source.Wheels[0].Slots[0] = new MouseAction("keys", "Ctrl+C");
         WheelSettings? saved = null;
-        var settings = new SettingsWindow(source, draft => saved = draft, editable: true);
+        var settings = new SettingsWindow(source, draft => { saved = draft; return null; }, editable: true);
         try
         {
             settings.Activate();
@@ -1111,7 +1406,7 @@ finally { settings.Close(); }
     private static async Task CheckSettingsFooter()
     {
         const string error = "Could not save settings. Access is denied by Windows. Check that the current Windows account can edit the settings file, then try saving again.";
-        var settings = new SettingsWindow(WheelSettings.Defaults(), _ => { }, editable: true);
+        var settings = new SettingsWindow(WheelSettings.Defaults(), _ => null, editable: true);
         try
         {
             settings.AppWindow.Resize(new Windows.Graphics.SizeInt32(670, 490));
@@ -1255,4 +1550,16 @@ finally { settings.Close(); }
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmFlush();
+
+    [DllImport("gdi32.dll")]
+    private static extern nint CreateRectRgn(int left, int top, int right, int bottom);
+
+    [DllImport("user32.dll")]
+    private static extern int GetWindowRgn(nint window, nint region);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool PtInRegion(nint region, int x, int y);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteObject(nint handle);
 }

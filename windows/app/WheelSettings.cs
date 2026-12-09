@@ -20,7 +20,9 @@ internal sealed record WheelDefinition(Guid Id, string Name, MouseAction[] Slots
             if (Hotkey.Length <= 128 && !Hotkey.Any(char.IsControl)
                 && ActionCatalog.ParseKeys(Hotkey) is [var chord] && chord.Key is not (Keys.LWin or Keys.RWin))
             {
-                return chord;
+                if (!chord.IsNumpad) { return chord; }
+                string key = ActionCatalog.FormatKeys([chord with { IsNumpad = false }]);
+                throw new InvalidDataException($"{Name}: Use {key} for a wheel hotkey. Windows treats both key locations as the same hotkey.");
             }
         }
         catch (FormatException) { }

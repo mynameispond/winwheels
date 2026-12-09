@@ -29,6 +29,7 @@ SolidCompression=yes
 
 [Files]
 Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "MouseWheels-LICENSE.txt"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\MouseWheels"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"

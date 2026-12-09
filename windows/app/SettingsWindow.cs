@@ -30,7 +30,7 @@ internal sealed class SettingsWindow : Window
     private readonly List<ButtonEditor> buttons = [];
     private readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap };
     private readonly List<SlotEditor> editors = [];
-    private readonly Action<WheelSettings> save;
+    private readonly Func<WheelSettings, string?> save;
     private readonly ShortcutRecorder recorder;
     private readonly bool editable;
     private readonly Button removeWheel = new() { Content = "Remove wheel" };
@@ -43,7 +43,7 @@ internal sealed class SettingsWindow : Window
 
     internal bool IsRecording => recorder.IsRecording;
 
-    internal SettingsWindow(WheelSettings settings, Action<WheelSettings> save, bool editable)
+    internal SettingsWindow(WheelSettings settings, Func<WheelSettings, string?> save, bool editable)
     {
         this.save = save;
         this.editable = editable;
@@ -526,8 +526,12 @@ internal sealed class SettingsWindow : Window
             : "Recording key sequence. Click Done to keep it or press Escape to cancel.");
     }
 
-    private string RecordedText(RecordingField field) => ActionCatalog.FormatKeys(
-        field.SingleChord ? recorder.Chords.Take(1).ToArray() : recorder.Chords);
+    private string RecordedText(RecordingField field)
+    {
+        var chords = recorder.Chords;
+        if (!field.SingleChord || chords.Count == 0) { return ActionCatalog.FormatKeys(chords); }
+        return ActionCatalog.FormatKeys([chords[0] with { IsNumpad = false }]);
+    }
 
     internal void StopRecording() => FinishRecording(keepDraft: false);
 
@@ -565,9 +569,9 @@ internal sealed class SettingsWindow : Window
         try
         {
             draft.Validate();
-            save(draft);
+            string? warning = save(draft);
             RefreshWheelChoices(editingWheel);
-            SetStatus("Changes saved.");
+            SetStatus(warning == null ? "Changes saved." : $"Changes saved. {warning}");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
         {

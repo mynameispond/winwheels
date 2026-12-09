@@ -6,8 +6,9 @@ namespace MouseWheels;
 
 internal sealed class WheelCursorWindow : NativeWindow, IDisposable
 {
+    private readonly nint hitRegion;
     private Region? sectors;
-    private int centerX, centerY;
+    private Rectangle bounds;
     private float shownScale;
 
     internal WheelCursorWindow()
@@ -21,6 +22,12 @@ internal sealed class WheelCursorWindow : NativeWindow, IDisposable
             int error = Marshal.GetLastWin32Error();
             DestroyHandle();
             throw new Win32Exception(error, "Could not configure the wheel pointer.");
+        }
+        hitRegion = CreateRectRgn(0, 0, 0, 0);
+        if (hitRegion == 0)
+        {
+            DestroyHandle();
+            throw new Win32Exception("Could not allocate the wheel pointer area.");
         }
     }
 
@@ -36,10 +43,8 @@ internal sealed class WheelCursorWindow : NativeWindow, IDisposable
             using GraphicsPath sector = wheel.CreateSectorPath(slot);
             sectors.Union(sector);
         }
-        centerX = wheel.Bounds.Width / 2;
-        centerY = wheel.Bounds.Height / 2;
-        Rectangle size = wheel.Bounds;
-        if (!SetWindowPos(Handle, new nint(-1), size.Left, size.Top, size.Width, size.Height, 0x0010))
+        bounds = wheel.Bounds;
+        if (!SetWindowPos(Handle, new nint(-1), bounds.Left, bounds.Top, bounds.Width, bounds.Height, 0x0010))
         {
             throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not position the wheel pointer.");
         }
@@ -49,7 +54,7 @@ internal sealed class WheelCursorWindow : NativeWindow, IDisposable
     {
         if (sectors == null || scale == shownScale) { return; }
         using Region transformed = sectors.Clone();
-        using var transform = new Matrix(scale, 0, 0, scale, centerX * (1f - scale), centerY * (1f - scale));
+        using var transform = new Matrix(scale, 0, 0, scale, (bounds.Width / 2) * (1f - scale), (bounds.Height / 2) * (1f - scale));
         transformed.Transform(transform);
         using Graphics graphics = Graphics.FromHwnd(Handle);
         graphics.PageUnit = GraphicsUnit.Pixel;
@@ -59,9 +64,16 @@ internal sealed class WheelCursorWindow : NativeWindow, IDisposable
             DeleteObject(region);
             throw new Win32Exception("Could not set the wheel pointer area.");
         }
+        if (GetWindowRgn(Handle, hitRegion) == 0)
+        {
+            throw new Win32Exception("Could not read the wheel pointer area.");
+        }
         if (shownScale == 0) { ShowWindow(Handle, 4); }
         shownScale = scale;
     }
+
+    internal bool Contains(Point position) => shownScale != 0
+        && PtInRegion(hitRegion, position.X - bounds.Left, position.Y - bounds.Top);
 
     internal void Hide()
     {
@@ -89,7 +101,9 @@ internal sealed class WheelCursorWindow : NativeWindow, IDisposable
 
     public void Dispose()
     {
+        if (Handle == 0) { return; }
         Hide();
+        DeleteObject(hitRegion);
         DestroyHandle();
     }
 
@@ -100,9 +114,15 @@ internal sealed class WheelCursorWindow : NativeWindow, IDisposable
     [DllImport("user32.dll")]
     private static extern int SetWindowRgn(nint window, nint region, [MarshalAs(UnmanagedType.Bool)] bool redraw);
     [DllImport("user32.dll")]
+    private static extern int GetWindowRgn(nint window, nint region);
+    [DllImport("user32.dll")]
     private static extern bool ShowWindow(nint window, int command);
     [DllImport("user32.dll")]
     private static extern nint SetCursor(nint cursor);
+    [DllImport("gdi32.dll")]
+    private static extern nint CreateRectRgn(int left, int top, int right, int bottom);
+    [DllImport("gdi32.dll")]
+    private static extern bool PtInRegion(nint region, int x, int y);
     [DllImport("gdi32.dll")]
     private static extern bool DeleteObject(nint objectHandle);
 }

@@ -270,6 +270,11 @@ internal sealed class WheelApplication : IDisposable
 
     private async void RunCommand(MouseAction action, Shortcut? activation)
     {
+        if (hotkeys?.FindCommandConflict(action) is string conflict)
+        {
+            Report(conflict);
+            return;
+        }
         bool succeeded = action.LaunchesShell
             ? await Task.Run(() => runAction(action, activation))
             : runAction(action, activation);
@@ -346,21 +351,29 @@ internal sealed class WheelApplication : IDisposable
     private string? RegisterSavedHotkeys()
     {
         if (hotkeys == null) { return null; }
-        try { return hotkeys.Apply(settings.Hotkeys(), allowConflicts: true); }
+        try { return hotkeys.Apply(settings.Hotkeys(), allowConflict: _ => true); }
         catch (InvalidDataException error) { return error.Message; }
     }
 
-    private void SaveSettings(WheelSettings draft)
+    private string? SaveSettings(WheelSettings draft)
     {
         draft.Validate();
+        string? warning = null;
         if (hotkeys == null) { WheelSettings.Save(settingsPath, draft); }
         else
         {
-            hotkeys.Apply(draft.Hotkeys(), () => WheelSettings.Save(settingsPath, draft));
+            var savedHotkeys = settings.Hotkeys().Select(binding => (binding.WheelId, binding.Chord)).ToHashSet();
+            warning = hotkeys.Apply(draft.Hotkeys(), () => WheelSettings.Save(settingsPath, draft),
+                allowConflict: binding => savedHotkeys.Contains((binding.WheelId, binding.Chord)));
+            string? conflict = draft.Wheels.SelectMany(wheel => wheel.Slots)
+                .Concat(new[] { draft.ButtonFour.Action, draft.ButtonFive.Action }.OfType<MouseAction>())
+                .Select(hotkeys.FindCommandConflict).FirstOrDefault(message => message != null);
+            if (conflict != null) { warning = warning == null ? conflict : $"{warning} {conflict}"; }
             if (paused) { hotkeys.Apply([]); }
         }
         CancelWheel();
         settings = draft;
+        return warning;
     }
 
     private void OpenSettings()

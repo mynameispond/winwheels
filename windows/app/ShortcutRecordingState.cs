@@ -39,7 +39,8 @@ internal sealed class ShortcutRecordingState(IEnumerable<Keys>? initiallyDown = 
         }
         else if (chords.Count < ActionCatalog.MaxKeyChords && ActionCatalog.CanRecordKey(key))
         {
-            chords.Add(new Shortcut(modifiers, key));
+            bool isNumpad = key == Keys.Enter ? extended : !extended && scanCode != 0 && scanCode == Shortcut.NumpadScanCode(key);
+            chords.Add(new Shortcut(modifiers, key, IsNumpad: isNumpad));
         }
         return true;
     }

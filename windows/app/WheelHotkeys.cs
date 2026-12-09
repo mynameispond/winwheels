@@ -24,7 +24,7 @@ internal sealed class WheelHotkeys : NativeWindow, IDisposable
         CreateHandle(new CreateParams { Parent = new nint(-3) });
     }
 
-    internal string? Apply(IEnumerable<WheelHotkey> hotkeys, Action? save = null, bool allowConflicts = false)
+    internal string? Apply(IEnumerable<WheelHotkey> hotkeys, Action? save = null, Func<WheelHotkey, bool>? allowConflict = null)
     {
         WheelHotkey[] requested = hotkeys.ToArray();
         var next = new Dictionary<int, WheelHotkey>();
@@ -53,7 +53,7 @@ internal sealed class WheelHotkeys : NativeWindow, IDisposable
                 if (!RegisterHotKey(Handle, id, NativeModifiers(chord.Modifiers) | NoRepeat, (uint)chord.Key))
                 {
                     string message = $"{binding.Name}: Windows could not reserve {ActionCatalog.FormatKeys([chord])}. It may be in use or reserved.";
-                    if (!allowConflicts) { throw new InvalidDataException(message); }
+                    if (allowConflict?.Invoke(binding) != true) { throw new InvalidDataException(message); }
                     conflicts.Add(message);
                     continue;
                 }
@@ -79,6 +79,20 @@ internal sealed class WheelHotkeys : NativeWindow, IDisposable
     }
 
     internal void Cancel() => active = null;
+
+    internal string? FindCommandConflict(MouseAction action)
+    {
+        if (ids.Count == 0) { return null; }
+        foreach (Shortcut shortcut in ActionCatalog.KeysFor(action))
+        {
+            if (ids.TryGetValue(shortcut with { IsNumpad = false }, out int id))
+            {
+                WheelHotkey binding = registered[id];
+                return $"{ActionCatalog.LabelFor(action)} uses {ActionCatalog.FormatKeys([binding.Chord])}, which is reserved to open {binding.Name}. Choose a different wheel hotkey.";
+            }
+        }
+        return null;
+    }
 
     protected override void WndProc(ref Message message)
     {
