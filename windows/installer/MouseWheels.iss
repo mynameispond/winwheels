@@ -1,0 +1,37 @@
+#ifndef PublishDir
+  #error Supply PublishDir with the self-contained Windows x64 publish directory.
+#endif
+#define AppExe "MouseWheels.exe"
+#define AppVersion GetVersionNumbersString(AddBackslash(PublishDir) + AppExe)
+
+[Setup]
+AppId={{68F2DB87-2F59-4A09-86F8-9E41B6A22A51}
+AppName=MouseWheels
+AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}
+DefaultDirName={localappdata}\Programs\MouseWheels
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+SetupArchitecture=x64
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0.22000
+AppMutex=Local\MouseWheels
+CloseApplications=no
+UninstallDisplayName=MouseWheels
+UninstallDisplayIcon={app}\{#AppExe}
+SetupIconFile=..\app\Assets\MouseWheels.ico
+OutputDir=..\..\dist\installer
+OutputBaseFilename=MouseWheels-Setup-x64
+WizardStyle=modern dynamic
+Compression=lzma2
+SolidCompression=yes
+
+[Files]
+Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{autoprograms}\MouseWheels"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"
+
+[Run]
+Filename: "{app}\{#AppExe}"; Description: "Launch MouseWheels"; Flags: postinstall nowait skipifsilent
