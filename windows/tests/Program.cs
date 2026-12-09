@@ -72,6 +72,8 @@ internal static class Program
                     Console.WriteLine("PASS Windows wheel shows the blurred test window or an opaque surface according to Transparency effects");
                     CheckMalformedStartup();
                     Console.WriteLine("PASS Malformed settings startup preserves the file and passes buttons through");
+                    CheckTrayStartup();
+                    Console.WriteLine("PASS Startup shows the tray icon without opening settings, and its menu opens settings");
                     await CheckSettingsPages(args.Contains("--hotkey-input"));
                     Console.WriteLine("PASS WinUI settings button selection and command details survive switching pages and saving");
                     await CheckSaveWithUnavailableHotkey();
@@ -1165,6 +1167,20 @@ internal static class Program
         Equal(false, app.HandleButton(4, down: true, Point.Empty));
         Equal(false, app.HandleButton(4, down: false, Point.Empty));
         Equal(invalid, File.ReadAllText(temporary.Path));
+    }
+
+    private static void CheckTrayStartup()
+    {
+        using var temporary = new TempSettings();
+        using var app = new WheelApplication(temporary.Path, (_, _) => true, startInTray: true);
+        const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var settings = (SettingsWindow)typeof(WheelApplication).GetField("settingsWindow", fields)!.GetValue(app)!;
+        var tray = (NotifyIcon)typeof(WheelApplication).GetField("tray", fields)!.GetValue(app)!;
+
+        Equal(false, settings.AppWindow.IsVisible);
+        Equal(true, tray.Visible);
+        tray.ContextMenuStrip!.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "Settings").PerformClick();
+        Equal(true, settings.AppWindow.IsVisible);
     }
 
     private static async Task CheckDesktopBackdrop()

@@ -27,6 +27,13 @@ WizardStyle=modern dynamic
 Compression=lzma2
 SolidCompression=yes
 
+[Tasks]
+Name: "startonlogin"; Description: "Start MouseWheels when I sign in"; GroupDescription: "Startup:"
+
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "MouseWheels"; ValueData: """{app}\{#AppExe}"" --startup"; Flags: uninsdeletevalue; Tasks: startonlogin
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "MouseWheels"; Flags: deletevalue dontcreatekey; Tasks: not startonlogin
+
 [Files]
 Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "MouseWheels-LICENSE.txt"; Flags: ignoreversion

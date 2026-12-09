@@ -17,20 +17,24 @@ internal static class Program
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MouseWheels");
 
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
+        bool startInTray = args.Contains("--startup", StringComparer.OrdinalIgnoreCase);
         Application.EnableVisualStyles();
         using var instance = new Mutex(true, @"Local\MouseWheels", out bool firstInstance);
         if (!firstInstance)
         {
-            MessageBox.Show("MouseWheels is already running. Use its icon in the notification area to open settings.",
-                "MouseWheels", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            if (!startInTray)
+            {
+                MessageBox.Show("MouseWheels is already running. Use its icon in the notification area to open settings.",
+                    "MouseWheels", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
             return;
         }
 
         WheelApplication? app = null;
         try { WinUiHost.Run(() => app = new WheelApplication(Path.Combine(SettingsDirectory, "settings-v2.json"),
-            ActionCatalog.Run, Path.Combine(SettingsDirectory, "settings-v1.json"))); }
+            ActionCatalog.Run, Path.Combine(SettingsDirectory, "settings-v1.json"), startInTray)); }
         finally { app?.Dispose(); }
     }
 }
@@ -88,7 +92,8 @@ internal sealed class WheelApplication : IDisposable
     private int inputRevision;
     private bool paused, exiting, disposed;
 
-    internal WheelApplication(string settingsPath, Func<MouseAction, Shortcut?, bool> runAction, string? legacyPath = null)
+    internal WheelApplication(string settingsPath, Func<MouseAction, Shortcut?, bool> runAction,
+        string? legacyPath = null, bool startInTray = false)
     {
         this.settingsPath = settingsPath;
         this.runAction = runAction;
@@ -143,7 +148,7 @@ internal sealed class WheelApplication : IDisposable
         tracking.Tick += (_, _) => TrackPointer();
         SystemEvents.SessionSwitch += OnSessionSwitch;
         settingsWindow.SetStatus(loadError ?? hookError ?? "Ready.");
-        OpenSettings();
+        if (!startInTray) { OpenSettings(); }
     }
 
     internal bool HandleButton(int button, bool down, Point position)
