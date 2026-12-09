@@ -106,8 +106,8 @@ internal sealed class SettingsWindow : Window
         {
             if (updatingWheels) { return; }
             Guid? next = SelectedWheel(wheelSelector);
+            if (next == editingWheel) { return; }
             StoreWheel();
-            RefreshWheelChoices(next);
             ShowWheelEditor(next);
         };
         Guid? first = wheels.FirstOrDefault()?.Id;
@@ -182,7 +182,14 @@ internal sealed class SettingsWindow : Window
         int index = wheels.FindIndex(wheel => wheel.Id == id);
         if (index >= 0)
         {
-            wheels[index] = new WheelDefinition(id, wheelName.Text.Trim(), editors.Select(editor => editor.Read()).ToArray(), OptionalText(hotkeyField.Input.Text));
+            string oldName = wheels[index].Name;
+            string name = wheelName.Text.Trim();
+            wheels[index] = new WheelDefinition(id, name, editors.Select(editor => editor.Read()).ToArray(), OptionalText(hotkeyField.Input.Text));
+            if (name != oldName)
+            {
+                UpdateChoiceName(wheelSelector, id, name);
+                foreach (ButtonEditor editor in buttons) { UpdateChoiceName(editor.Wheel, id, name); }
+            }
         }
     }
 
@@ -208,11 +215,19 @@ internal sealed class SettingsWindow : Window
         menu.Items.Clear();
         foreach (WheelDefinition wheel in wheels)
         {
-            var item = new ComboBoxItem { Content = string.IsNullOrWhiteSpace(wheel.Name) ? "Untitled wheel" : wheel.Name, Tag = wheel.Id };
+            var item = new ComboBoxItem { Content = ChoiceLabel(wheel.Name), Tag = wheel.Id };
             menu.Items.Add(item);
             if (wheel.Id == selected) { menu.SelectedItem = item; }
         }
     }
+
+    private static void UpdateChoiceName(ComboBox menu, Guid id, string name)
+    {
+        var item = menu.Items.OfType<ComboBoxItem>().FirstOrDefault(choice => Equals(choice.Tag, id));
+        if (item != null) { item.Content = ChoiceLabel(name); }
+    }
+
+    private static string ChoiceLabel(string name) => string.IsNullOrWhiteSpace(name) ? "Untitled wheel" : name;
 
     private static Guid? SelectedWheel(ComboBox menu) => (menu.SelectedItem as ComboBoxItem)?.Tag is Guid id ? id : null;
 

@@ -936,6 +936,7 @@ internal static class Program
             var argument = controls.OfType<UiControls.TextBox>().Single(box => AutomationProperties.GetName(box) == "Up command details");
             var name = controls.OfType<UiControls.TextBox>().Single(box => AutomationProperties.GetName(box) == "Up name");
             var icon = controls.OfType<UiControls.TextBox>().Single(box => AutomationProperties.GetName(box) == "Up icon");
+            var editingName = controls.OfType<UiControls.TextBox>().Single(box => AutomationProperties.GetName(box) == "Wheel name");
             var hotkey = controls.OfType<UiControls.TextBox>().Single(box => AutomationProperties.GetName(box) == "Wheel keyboard hotkey");
             Equal(true, IsShown(name, settings.Content));
             Equal(true, IsShown(icon, settings.Content));
@@ -983,13 +984,21 @@ internal static class Program
                 await WaitFor(() => !settings.IsRecording);
                 Equal("Win+Alt+Z", hotkey.Text);
             }
+            editingName.Text = "Editing draft";
             argument.Text = "Ctrl+Shift+C";
             var wheelList = controls.OfType<UiControls.ComboBox>().Single(combo => AutomationProperties.GetName(combo) == "Wheel set");
+            object[] wheelChoices = wheelList.Items.ToArray();
             wheelList.SelectedIndex = 1;
             await Task.Yield();
             settings.Content.UpdateLayout();
+            Equal(true, ReferenceEquals(wheelChoices[0], wheelList.Items[0]));
+            Equal(true, ReferenceEquals(wheelChoices[1], wheelList.SelectedItem));
+            Equal("Editing draft", ((UiControls.ComboBoxItem)wheelChoices[0]).Content);
             var otherCommand = Descendants(settings.Content).OfType<UiControls.ComboBox>()
                 .Single(combo => AutomationProperties.GetName(combo) == "Up command");
+            var mediaName = Descendants(settings.Content).OfType<UiControls.TextBox>()
+                .Single(box => AutomationProperties.GetName(box) == "Wheel name");
+            mediaName.Text = "Media draft";
             Equal(false, IsShown(argument, settings.Content));
             Equal(true, IsShown(otherCommand, settings.Content));
             otherCommand.SelectedItem = otherCommand.Items.Single(option => Equals(option, "Mute / unmute"));
@@ -999,7 +1008,12 @@ internal static class Program
             var restored = Descendants(settings.Content).OfType<UiControls.TextBox>()
                 .Single(box => AutomationProperties.GetName(box) == "Up command details");
             Equal("Ctrl+Shift+C", restored.Text);
-            Equal("Editing", ((UiControls.ComboBoxItem)wheelList.SelectedItem).Content);
+            Equal(true, ReferenceEquals(wheelChoices[0], wheelList.SelectedItem));
+            Equal(true, ReferenceEquals(wheelChoices[1], wheelList.Items[1]));
+            Equal("Media draft", ((UiControls.ComboBoxItem)wheelChoices[1]).Content);
+            var restoredFields = Descendants(settings.Content).OfType<UiControls.TextBox>().ToArray();
+            Equal("Editing draft", restoredFields.Single(box => AutomationProperties.GetName(box) == "Wheel name").Text);
+            Equal("Win+Alt+Z", restoredFields.Single(box => AutomationProperties.GetName(box) == "Wheel keyboard hotkey").Text);
             await InvokeButton(controls.OfType<UiControls.Button>().Single(button => Equals(button.Content, "New wheel")));
             settings.Content.UpdateLayout();
             Equal(3, wheelList.Items.Count);
@@ -1019,7 +1033,9 @@ internal static class Program
 
             await InvokeButton(controls.OfType<UiControls.Button>().Single(button => Equals(button.Content, "Save changes")));
             Equal(new MouseAction("keys", "Ctrl+Shift+C", "คลิปบอร์ด", "📋"), saved?.Wheels[0].Slots[0]);
+            Equal("Editing draft", saved?.Wheels[0].Name);
             Equal("Win+Alt+Z", saved?.Wheels[0].Hotkey);
+            Equal("Media draft", saved?.Wheels[1].Name);
             Equal(new MouseAction("volume.mute"), saved?.Wheels[1].Slots[0]);
             Equal("Browsing", saved?.Wheels[2].Name);
             Equal("Ctrl+Shift+F11", saved?.Wheels[2].Hotkey);
