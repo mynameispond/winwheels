@@ -10,8 +10,7 @@ namespace MouseWheels;
 internal sealed class WheelOverlay : NativeWindow, IDisposable
 {
     private static readonly nint Topmost = new(-1);
-    private const uint NoActivate = 0x0010;
-    private const int ShowNoActivate = 4;
+    private const uint NoSize = 0x0001, NoMove = 0x0002, NoActivate = 0x0010, Show = 0x0040;
     private const uint GetClientAreaAnimation = 0x1042;
 
     private readonly bool? animationsEnabled;
@@ -110,7 +109,10 @@ internal sealed class WheelOverlay : NativeWindow, IDisposable
             motion = new WheelMotion(animate, now, previous);
             WheelFrame frame = motion.Measure(now);
             Paint(motion, frame);
-            ShowWindow(Handle, ShowNoActivate);
+            if (!SetWindowPos(Handle, Topmost, 0, 0, 0, 0, NoSize | NoMove | NoActivate | Show))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not show the wheel.");
+            }
             if (frame.Opacity > 0f) { cursorWindow.ShowAt(frame.Scale); }
             StartTimer();
             return wheel;

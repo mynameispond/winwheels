@@ -64,6 +64,8 @@ internal static class Program
                     Console.WriteLine("PASS Wheel selection matches the native hand region through sector edges and restores the cursor on release");
                     await CheckAnimatedOverlay();
                     Console.WriteLine("PASS Wheel center stays click-through and the wheel can reopen during fade-out");
+                    await CheckWheelReopensAboveTopmostWindow();
+                    Console.WriteLine("PASS The wheel and hand region reopen above another topmost window without changing focus");
                     await CheckReopenedBackdrop();
                     Console.WriteLine("PASS Reopening during fade-out captures the new backdrop and keeps the last frame's motion");
                     await CheckBackdropPositionDuringZoom();
@@ -357,7 +359,11 @@ internal static class Program
             dispatches++;
             return sentAction = ActionCatalog.Run(action, activation);
         });
-        using var target = new Form { Text = "MouseWheels keyboard test", Size = new Size(440, 240), TopMost = true };
+        using var target = new Form
+        {
+            Text = "MouseWheels keyboard test", Size = new Size(720, 480),
+            StartPosition = FormStartPosition.CenterScreen, TopMost = true,
+        };
         using var text = new TextBox { Dock = DockStyle.Top };
         int keyPresses = 0;
         text.KeyDown += (_, e) =>
@@ -391,6 +397,7 @@ internal static class Program
                 {
                     SendTestKeys(sequence[..3]);
                     await WaitFor(() => Cursor.Position == wheel.Center);
+                    Equal(true, IsWheelAbove(app, target.Handle));
                     await Task.Delay(410);
                     Equal(target.Handle, GetForegroundWindow());
                     Cursor.Position = east;
@@ -986,6 +993,60 @@ internal static class Program
         Equal(false, IsWindowVisible(overlay.Handle));
     }
 
+    private static async Task CheckWheelReopensAboveTopmostWindow()
+    {
+        const uint showWithoutMovingOrActivating = 0x0053;
+        Rectangle screen = Screen.FromPoint(Cursor.Position).Bounds;
+        using var cover = new Form
+        {
+            TopMost = true, StartPosition = FormStartPosition.Manual, FormBorderStyle = FormBorderStyle.None,
+            ShowInTaskbar = false, Bounds = screen,
+        };
+        cover.Show();
+        FocusTestWindow(cover.Handle);
+        await WaitFor(() => GetForegroundWindow() == cover.Handle);
+        var slots = WheelSettings.Defaults().Wheels[0].Slots;
+
+        foreach (bool glass in new[] { false, true })
+        {
+            using var overlay = new WheelOverlay(animationsEnabled: true, transparencyEffectsEnabled: glass);
+            WheelGeometry wheel = overlay.Open(screen, slots);
+            Equal(true, IsAbove(overlay.Handle, cover.Handle));
+            Point east = new(wheel.Center.X + (int)((wheel.InnerRadius + wheel.OuterRadius) / 2), wheel.Center.Y);
+            await WaitFor(() => overlay.Select(east) == 2);
+            overlay.FadeOut(null);
+            Equal(true, SetWindowPos(cover.Handle, new nint(-1), 0, 0, 0, 0, showWithoutMovingOrActivating));
+            Equal(true, IsAbove(cover.Handle, overlay.Handle));
+
+            overlay.Open(screen, slots);
+            if (!IsAbove(overlay.Handle, cover.Handle))
+            {
+                throw new InvalidOperationException($"The reopened wheel is behind the cover window (glass: {glass}).");
+            }
+            await WaitFor(() => overlay.Select(east) == 2);
+            nint pointer = WindowFromPoint(east);
+            Equal(true, IsAbove(pointer, overlay.Handle));
+            Equal(cover.Handle, GetForegroundWindow());
+        }
+    }
+
+    private static bool IsWheelAbove(WheelApplication app, nint lower)
+    {
+        const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var overlay = (WheelOverlay)typeof(WheelApplication).GetField("overlay", fields)!.GetValue(app)!;
+        return IsAbove(overlay.Handle, lower);
+    }
+
+    private static bool IsAbove(nint window, nint lower)
+    {
+        const uint previousWindow = 3;
+        for (nint above = GetWindow(lower, previousWindow); above != 0; above = GetWindow(above, previousWindow))
+        {
+            if (above == window) { return true; }
+        }
+        return false;
+    }
+
     private static async Task CheckWheelCursor()
     {
         Point previousPointer = Cursor.Position;
@@ -1451,11 +1512,17 @@ finally { settings.Close(); }
 
         Point originalPointer = Cursor.Position;
         var actions = new List<MouseAction>();
-        using var app = new WheelApplication(temporary.Path, (action, _) => { actions.Add(action); return true; });
-        await Task.Yield();
-        nint foreground = GetForegroundWindow();
-        if (foreground == 0) { throw new InvalidOperationException("No foreground window is available on this desktop."); }
         Rectangle screen = Screen.FromPoint(originalPointer).Bounds;
+        using var app = new WheelApplication(temporary.Path, (action, _) => { actions.Add(action); return true; }, startInTray: true);
+        using var target = new Form
+        {
+            Text = "MouseWheels side button test", TopMost = true, StartPosition = FormStartPosition.Manual,
+            Bounds = new Rectangle(screen.Left + screen.Width / 2 - 400, screen.Top + screen.Height / 2 - 300, 800, 600),
+        };
+        target.Show();
+        nint foreground = target.Handle;
+        FocusTestWindow(foreground);
+        await WaitFor(() => GetForegroundWindow() == foreground);
         using var measurement = new WheelOverlay(animationsEnabled: false);
         WheelGeometry wheel = measurement.Open(screen, settings.Wheels[0].Slots);
         measurement.Hide();
@@ -1472,6 +1539,7 @@ finally { settings.Close(); }
                 Cursor.Position = origin;
                 Equal(true, app.HandleButton(button, down: true, origin));
                 await WaitFor(() => Cursor.Position == wheel.Center);
+                Equal(true, IsWheelAbove(app, target.Handle));
                 Equal(foreground, GetForegroundWindow());
                 await Task.Delay(410);
                 Cursor.Position = east;
@@ -1557,6 +1625,12 @@ finally { settings.Close(); }
 
     [DllImport("user32.dll")]
     private static extern nint WindowFromPoint(Point position);
+
+    [DllImport("user32.dll")]
+    private static extern nint GetWindow(nint window, uint command);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
 
     [DllImport("user32.dll")]
     private static extern bool GetCursorInfo(ref CursorInfo info);

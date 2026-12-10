@@ -6,6 +6,9 @@ namespace MouseWheels;
 
 internal sealed class WheelCursorWindow : NativeWindow, IDisposable
 {
+    private static readonly nint Topmost = new(-1);
+    private const uint NoSize = 0x0001, NoMove = 0x0002, NoActivate = 0x0010, Show = 0x0040;
+
     private readonly nint hitRegion;
     private Region? sectors;
     private Rectangle bounds;
@@ -44,7 +47,7 @@ internal sealed class WheelCursorWindow : NativeWindow, IDisposable
             sectors.Union(sector);
         }
         bounds = wheel.Bounds;
-        if (!SetWindowPos(Handle, new nint(-1), bounds.Left, bounds.Top, bounds.Width, bounds.Height, 0x0010))
+        if (!SetWindowPos(Handle, Topmost, bounds.Left, bounds.Top, bounds.Width, bounds.Height, NoActivate))
         {
             throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not position the wheel pointer.");
         }
@@ -68,7 +71,10 @@ internal sealed class WheelCursorWindow : NativeWindow, IDisposable
         {
             throw new Win32Exception("Could not read the wheel pointer area.");
         }
-        if (shownScale == 0) { ShowWindow(Handle, 4); }
+        if (shownScale == 0 && !SetWindowPos(Handle, Topmost, 0, 0, 0, 0, NoSize | NoMove | NoActivate | Show))
+        {
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not show the wheel pointer.");
+        }
         shownScale = scale;
     }
 
