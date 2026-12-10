@@ -253,8 +253,12 @@ internal sealed class WheelApplication : IDisposable
             return;
         }
 
-        int? slot = overlay.Select(Cursor.Position);
-        try { overlay.Highlight(session.Wheel.ActionAt(slot) == null ? null : slot); }
+        try
+        {
+            overlay.RestoreIfCovered();
+            int? slot = overlay.Select(Cursor.Position);
+            overlay.Highlight(session.Wheel.ActionAt(slot) == null ? null : slot);
+        }
         catch (ExternalException error) { HandleOverlayError(error); }
     }
 

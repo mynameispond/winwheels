@@ -85,7 +85,7 @@ internal static class Program
                     await CheckSettingsFooter();
                     Console.WriteLine("PASS Long status messages wrap without hiding the WinUI save button");
                     await CheckWheelWorkflow();
-                    Console.WriteLine("PASS Both button workflows keep the pointer at release and dispatch the selected shortcut once");
+                    Console.WriteLine("PASS Both button workflows recover from a raised window while held and dispatch once without moving the release pointer");
                     await CheckDirectButton();
                     Console.WriteLine("PASS Mouse pass-through and direct command work independently without opening a wheel");
                     CheckNativeHotkeyRegistration();
@@ -1521,8 +1521,13 @@ finally { settings.Close(); }
         };
         target.Show();
         nint foreground = target.Handle;
-        FocusTestWindow(foreground);
-        await WaitFor(() => GetForegroundWindow() == foreground);
+        using var cover = new Form
+        {
+            TopMost = true, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            FormBorderStyle = FormBorderStyle.None, Bounds = target.Bounds,
+        };
+        nint coverHandle = cover.Handle;
+        const uint showWithoutMovingOrActivating = 0x0053;
         using var measurement = new WheelOverlay(animationsEnabled: false);
         WheelGeometry wheel = measurement.Open(screen, settings.Wheels[0].Slots);
         measurement.Hide();
@@ -1531,6 +1536,8 @@ finally { settings.Close(); }
         Point At(double direction) => new(wheel.Center.X + (int)Math.Round(radius * Math.Sin(direction * Math.PI / 180)),
             wheel.Center.Y - (int)Math.Round(radius * Math.Cos(direction * Math.PI / 180)));
         Point east = At(90);
+        FocusTestWindow(foreground);
+        await WaitFor(() => GetForegroundWindow() == foreground);
 
         try
         {
@@ -1541,7 +1548,12 @@ finally { settings.Close(); }
                 await WaitFor(() => Cursor.Position == wheel.Center);
                 Equal(true, IsWheelAbove(app, target.Handle));
                 Equal(foreground, GetForegroundWindow());
-                await Task.Delay(410);
+                await Task.Delay(525);
+                Equal(true, SetWindowPos(coverHandle, new nint(-1), 0, 0, 0, 0, showWithoutMovingOrActivating));
+                Equal(false, IsWheelAbove(app, coverHandle));
+                await WaitFor(() => IsWheelAbove(app, coverHandle) && IsAbove(WindowFromPoint(east), coverHandle),
+                    () => "The held wheel and hand region stayed behind a window raised after the opening animation.");
+                Equal(foreground, GetForegroundWindow());
                 Cursor.Position = east;
                 Equal(true, app.HandleButton(button, down: false, east));
                 await WaitFor(() => actions.Count == button - 3);

@@ -71,11 +71,21 @@ internal sealed class WheelCursorWindow : NativeWindow, IDisposable
         {
             throw new Win32Exception("Could not read the wheel pointer area.");
         }
-        if (shownScale == 0 && !SetWindowPos(Handle, Topmost, 0, 0, 0, 0, NoSize | NoMove | NoActivate | Show))
+        if (shownScale == 0) { ShowOnTop(); }
+        shownScale = scale;
+    }
+
+    internal void RestoreZOrder()
+    {
+        if (shownScale != 0) { ShowOnTop(); }
+    }
+
+    private void ShowOnTop()
+    {
+        if (!SetWindowPos(Handle, Topmost, 0, 0, 0, 0, NoSize | NoMove | NoActivate | Show))
         {
             throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not show the wheel pointer.");
         }
-        shownScale = scale;
     }
 
     internal bool Contains(Point position) => shownScale != 0

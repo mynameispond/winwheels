@@ -11,6 +11,8 @@ internal sealed class WheelOverlay : NativeWindow, IDisposable
 {
     private static readonly nint Topmost = new(-1);
     private const uint NoSize = 0x0001, NoMove = 0x0002, NoActivate = 0x0010, Show = 0x0040;
+    private const uint PreviousWindow = 3, WindowCloaked = 14;
+    private const int CoverCheckInterval = 64;
     private const uint GetClientAreaAnimation = 0x1042;
 
     private readonly bool? animationsEnabled;
@@ -23,6 +25,7 @@ internal sealed class WheelOverlay : NativeWindow, IDisposable
     private WheelMotion? motion;
     private WheelCursorWindow? cursorWindow;
     private WheelFrame presentedFrame;
+    private long nextCoverCheck;
     private DispatcherQueueTimer? timer;
     private Bitmap? backdrop, shadow, artwork, composite;
     private string[]? labels;
@@ -109,11 +112,9 @@ internal sealed class WheelOverlay : NativeWindow, IDisposable
             motion = new WheelMotion(animate, now, previous);
             WheelFrame frame = motion.Measure(now);
             Paint(motion, frame);
-            if (!SetWindowPos(Handle, Topmost, 0, 0, 0, 0, NoSize | NoMove | NoActivate | Show))
-            {
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not show the wheel.");
-            }
+            ShowOnTop();
             if (frame.Opacity > 0f) { cursorWindow.ShowAt(frame.Scale); }
+            nextCoverCheck = 0;
             StartTimer();
             return wheel;
         }
@@ -126,6 +127,35 @@ internal sealed class WheelOverlay : NativeWindow, IDisposable
 
     internal int? Select(Point position) => motion is { IsClosing: false } && cursorWindow?.Contains(position) == true
         ? wheel.SectorAt(position) : null;
+
+    internal void RestoreIfCovered()
+    {
+        long now = Environment.TickCount64;
+        if (now < nextCoverCheck) { return; }
+        nextCoverCheck = now + CoverCheckInterval;
+
+        nint pointer = cursorWindow?.Handle ?? 0;
+        nint above = GetWindow(Handle, PreviousWindow);
+        if (above != 0 && above == pointer) { above = GetWindow(above, PreviousWindow); }
+        if (above == 0) { return; }
+
+        // The desktop order can change during the scan, so stop if it visits a window twice.
+        var visited = new HashSet<nint> { Handle };
+        for (; above != 0 && visited.Add(above); above = GetWindow(above, PreviousWindow))
+        {
+            if (above == pointer || !IsWindowVisible(above) || IsIconic(above)
+                || !GetWindowRect(above, out WindowRect rect)
+                || !wheel.Bounds.IntersectsWith(Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom))
+                || (DwmGetWindowAttribute(above, WindowCloaked, out int cloaked, sizeof(int)) == 0 && cloaked != 0))
+            {
+                continue;
+            }
+
+            ShowOnTop();
+            cursorWindow?.RestoreZOrder();
+            return;
+        }
+    }
 
     internal void Highlight(int? slot)
     {
@@ -177,6 +207,14 @@ internal sealed class WheelOverlay : NativeWindow, IDisposable
     }
 
     private static double Now() => Stopwatch.GetTimestamp() * (1000d / Stopwatch.Frequency);
+
+    private void ShowOnTop()
+    {
+        if (!SetWindowPos(Handle, Topmost, 0, 0, 0, 0, NoSize | NoMove | NoActivate | Show))
+        {
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not show the wheel.");
+        }
+    }
 
     private void StartTimer()
     {
@@ -285,6 +323,12 @@ internal sealed class WheelOverlay : NativeWindow, IDisposable
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct WindowRect
+    {
+        public int Left, Top, Right, Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     private struct Blend
     {
         public byte Operation, Flags, GlobalAlpha, AlphaFormat;
@@ -292,6 +336,21 @@ internal sealed class WheelOverlay : NativeWindow, IDisposable
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
+
+    [DllImport("user32.dll")]
+    private static extern nint GetWindow(nint window, uint command);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(nint window);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(nint window);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(nint window, out WindowRect bounds);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(nint window, uint attribute, out int value, int size);
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(nint window);
