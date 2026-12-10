@@ -4,6 +4,8 @@ MouseWheels เป็นแอปสำหรับ Windows 11 ที่ให�
 
 **[ดาวน์โหลด MouseWheels สำหรับ Windows x64](https://github.com/mynameispond/winwheels/releases/latest/download/MouseWheels-Setup-x64.exe)** · [ดูรายละเอียดรุ่นและค่า SHA-256](https://github.com/mynameispond/winwheels/releases/latest)
 
+![วงล้อคำสั่ง MouseWheels ขณะเปิดใช้งานบนเดสก์ท็อป Windows](docs/images/mousewheels-in-use.png)
+
 ## ทำอะไรได้บ้าง
 
 - สร้างวงล้อหลายชุด เช่น งานแก้ไขข้อความ ควบคุมสื่อ หรือจัดการหน้าต่าง แล้วกำหนดคีย์ลัดเปิดแต่ละวงได้
