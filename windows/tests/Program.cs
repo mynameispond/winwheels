@@ -15,6 +15,21 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args.Contains("--cold-start"))
+        {
+            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+            Application.EnableVisualStyles();
+            ExceptionDispatchInfo? failure = null;
+            WinUiHost.Run(async () =>
+            {
+                try { await CheckColdStart(args.Contains("--hotkey-input")); }
+                catch (Exception error) { failure = ExceptionDispatchInfo.Capture(error); }
+                finally { Ui.Application.Current.Exit(); }
+            });
+            failure?.Throw();
+            return;
+        }
+
         (string Name, Action Check)[] checks =
         [
             ("Eight wheel directions and center/rim cancellation", CheckSelection),
@@ -85,7 +100,7 @@ internal static class Program
                     await CheckSettingsFooter();
                     Console.WriteLine("PASS Long status messages wrap without hiding the WinUI save button");
                     await CheckWheelWorkflow();
-                    Console.WriteLine("PASS Both button workflows recover from a raised window while held and dispatch once without moving the release pointer");
+                    Console.WriteLine("PASS Both buttons recover from a raised window and covered releases cancel without dispatch");
                     await CheckDirectButton();
                     Console.WriteLine("PASS Mouse pass-through and direct command work independently without opening a wheel");
                     CheckNativeHotkeyRegistration();
@@ -93,7 +108,7 @@ internal static class Program
                     if (args.Contains("--hotkey-input"))
                     {
                         await CheckWindowsHotkeyInput();
-                        Console.WriteLine("PASS Native keyboard wheel executes the selected shortcut on release of Win, Alt, or the main key");
+                        Console.WriteLine("PASS Native keyboard wheel preserves held modifiers and releases Win and Alt on rapid key-up");
                         await CheckPlainTextPasteShortcut();
                         Console.WriteLine("PASS Paste as plain text sends one Ctrl+Shift+V chord to the foreground app");
                         await CheckNumpadPlayback();
@@ -404,6 +419,8 @@ internal static class Program
                     SendTestKeys([sequence[releaseIndex]]);
                     await WaitFor(() => dispatches == total && keyPresses == total && text.Text.Length == total,
                         () => $"Release {releaseIndex}: dispatches={dispatches}, SendInput={sentAction}, characters={text.Text.Length}, foreground={GetForegroundWindow() == target.Handle}, focused={text.Focused}");
+                    Equal(releaseIndex != 4, GetAsyncKeyState((int)Keys.LWin) < 0);
+                    Equal(releaseIndex != 5, GetAsyncKeyState((int)Keys.LMenu) < 0);
                     Equal(east, Cursor.Position);
                 }
                 finally
@@ -415,6 +432,42 @@ internal static class Program
             Equal(3, dispatches);
             Equal(3, keyPresses);
             Equal(3, text.Text.Length);
+
+            // The last two key-ups can reach Windows after the shortcut was prepared
+            // but before its synthetic key events are applied.
+            Equal(true, ShortcutKeyboard.TryBuildSequence([new(ShortcutModifiers.None, Keys.A)], chord,
+                key => key is Keys.LMenu or Keys.LWin, out var delayed, out _));
+            try
+            {
+                SendTestKeys(sequence[..2]);
+                SendTestKeys([.. sequence[4..], .. delayed]);
+                await WaitFor(() => keyPresses == 4);
+                Equal(false, GetAsyncKeyState((int)Keys.LWin) < 0);
+                Equal(false, GetAsyncKeyState((int)Keys.LMenu) < 0);
+            }
+            finally { SendTestKeys(sequence[4..]); }
+
+            for (int attempt = 1; attempt <= 3; attempt++)
+            {
+                Cursor.Position = origin;
+                try
+                {
+                    SendTestKeys(sequence[..3]);
+                    await WaitFor(() => Cursor.Position == wheel.Center);
+                    await Task.Delay(410);
+                    Equal(target.Handle, GetForegroundWindow());
+                    Cursor.Position = east;
+                    // Match a separate input source releasing all three keys back-to-back.
+                    await Task.Run(() =>
+                    {
+                        foreach (var key in sequence[3..]) { SendTestKeys([key]); }
+                    });
+                    await WaitFor(() => dispatches == 3 + attempt && keyPresses == 4 + attempt);
+                    Equal(false, GetAsyncKeyState((int)Keys.LWin) < 0);
+                    Equal(false, GetAsyncKeyState((int)Keys.LMenu) < 0);
+                }
+                finally { SendTestKeys(sequence[3..]); }
+            }
             Console.WriteLine($"  Tested {hotkeyText} on the Windows desktop.");
         }
         finally { Cursor.Position = previousPointer; }
@@ -1230,6 +1283,89 @@ internal static class Program
         Equal(invalid, File.ReadAllText(temporary.Path));
     }
 
+    private static async Task CheckColdStart(bool hotkeyInput)
+    {
+        using var temporary = new TempSettings();
+        WheelSettings defaults = WheelSettings.Defaults();
+        ShortcutKeyboard.KeyboardInput[] sequence = [];
+        if (hotkeyInput)
+        {
+            Shortcut chord = FindAvailableTestHotkey();
+            defaults.Wheels[0] = defaults.Wheels[0] with { Hotkey = ActionCatalog.FormatKeys([chord]) };
+            sequence = ShortcutKeyboard.BuildInput(chord, ShortcutModifiers.None);
+        }
+        WheelSettings.Save(temporary.Path, defaults);
+        var commands = new List<MouseAction>();
+        using var app = new WheelApplication(temporary.Path, (action, _) => { commands.Add(action); return true; }, startInTray: true);
+        const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var settings = (SettingsWindow)typeof(WheelApplication).GetField("settingsWindow", fields)!.GetValue(app)!;
+        var overlay = (WheelOverlay)typeof(WheelApplication).GetField("overlay", fields)!.GetValue(app)!;
+        var tray = (NotifyIcon)typeof(WheelApplication).GetField("tray", fields)!.GetValue(app)!;
+        var frame = typeof(WheelOverlay).GetField("presentedFrame", fields)!;
+        WheelFrame PresentedFrame() => (WheelFrame)frame.GetValue(overlay)!;
+        Point original = Cursor.Position;
+        var screen = Screen.FromPoint(original).Bounds;
+        var center = new Point(screen.Left + screen.Width / 2, screen.Top + screen.Height / 2);
+        try
+        {
+            await Task.Delay(300);
+            foreach (bool afterSettings in new[] { false, true })
+            {
+                if (afterSettings)
+                {
+                    tray.ContextMenuStrip!.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "Settings").PerformClick();
+                    await Task.Delay(250);
+                    settings.AppWindow.Hide();
+                    await Task.Delay(250);
+                }
+                Equal(false, settings.AppWindow.IsVisible);
+                foreach (int button in hotkeyInput ? new[] { 0, 4, 5 } : new[] { 4, 5 })
+                {
+                    bool keyboard = button == 0;
+                    nint foreground = GetForegroundWindow();
+                    Cursor.Position = new Point(screen.Left + 30, screen.Top + 30);
+                    string trigger = keyboard ? "Hotkey" : $"Button {button}";
+                    string scenario = $"{trigger} {(afterSettings ? "after" : "before")} opening Settings";
+                    try
+                    {
+                        if (keyboard) { SendTestKeys(sequence[..3]); }
+                        else
+                        {
+                            Equal(true, app.HandleButton(button, true, Cursor.Position));
+                            // Resume immediately after the queued open, before the animation timer ticks.
+                            await Task.Yield();
+                            Equal(center, Cursor.Position);
+                            if (PresentedFrame().Opacity == 0)
+                            {
+                                throw new InvalidOperationException($"{scenario}: pointer centered on a fully transparent wheel.");
+                            }
+                        }
+                        await WaitFor(() => IsWindowVisible(overlay.Handle), () => $"Wheel did not open: {scenario}");
+                        Equal(center, Cursor.Position);
+                        await WaitFor(() => PresentedFrame().Opacity == 1f && !PresentedFrame().IsAnimating,
+                            () => $"{scenario}: incomplete frame {PresentedFrame()}");
+                        Equal(true, IsWindowVisible(overlay.Handle));
+                        Equal(foreground, GetForegroundWindow());
+                        Equal(false, settings.AppWindow.IsVisible);
+                        var geometry = (WheelGeometry)typeof(WheelOverlay).GetField("wheel", fields)!.GetValue(overlay)!;
+                        Equal(center, geometry.Center);
+                        Equal<int?>(2, overlay.Select(new Point(center.X + (int)(geometry.OuterRadius * 0.7), center.Y)));
+                    }
+                    finally
+                    {
+                        Cursor.Position = center;
+                        if (keyboard) { SendTestKeys(sequence[3..]); }
+                        else { app.HandleButton(button, false, center); }
+                    }
+                    await WaitFor(() => !IsWindowVisible(overlay.Handle), () => $"Wheel did not hide: {scenario}");
+                    Equal(0, commands.Count);
+                    Console.WriteLine($"PASS {scenario} shows the wheel and keeps the original focus");
+                }
+            }
+        }
+        finally { Cursor.Position = original; }
+    }
+
     private static void CheckTrayStartup()
     {
         using var temporary = new TempSettings();
@@ -1563,6 +1699,38 @@ finally { settings.Close(); }
             Equal(new MouseAction("keys", "A"), actions[0]);
             Equal(new MouseAction("keys", "B"), actions[1]);
 
+            // Release before the next tick, with a cover above both windows or just the artwork.
+            foreach (bool belowPointer in new[] { false, true })
+            {
+                Cursor.Position = origin;
+                Equal(true, app.HandleButton(4, true, origin));
+                await WaitFor(() => Cursor.Position == wheel.Center);
+                await Task.Delay(525);
+                Cursor.Position = east;
+                nint pointer = WindowFromPoint(east);
+                Equal(true, SetWindowPos(coverHandle, belowPointer ? pointer : new nint(-1), 0, 0, 0, 0, showWithoutMovingOrActivating));
+                Equal(false, IsWheelAbove(app, coverHandle));
+                Equal(belowPointer ? pointer : coverHandle, WindowFromPoint(east));
+                Equal(foreground, GetForegroundWindow());
+                Equal(true, app.HandleButton(4, false, east));
+                await Task.Yield();
+                Equal(2, actions.Count);
+            }
+
+            // Covering another part of the wheel must not block an exposed command.
+            Cursor.Position = origin;
+            Equal(true, app.HandleButton(4, true, origin));
+            await WaitFor(() => Cursor.Position == wheel.Center);
+            await Task.Delay(525);
+            Cursor.Position = east;
+            const uint showWithoutActivating = 0x0050;
+            Equal(true, SetWindowPos(coverHandle, new nint(-1), wheel.Center.X - 100, wheel.Center.Y - 50,
+                100, 100, showWithoutActivating));
+            Equal(coverHandle, WindowFromPoint(new Point(wheel.Center.X - 10, wheel.Center.Y)));
+            Equal(true, app.HandleButton(4, false, east));
+            await WaitFor(() => actions.Count == 3);
+            Equal(new MouseAction("keys", "A"), actions[2]);
+
             foreach (Point cancel in new[] { wheel.Center, At(22.5), At(315), origin })
             {
                 Cursor.Position = origin;
@@ -1573,7 +1741,7 @@ finally { settings.Close(); }
                 Equal(true, app.HandleButton(4, down: false, cancel));
                 await Task.Yield();
                 Equal(cancel, Cursor.Position);
-                Equal(2, actions.Count);
+                Equal(3, actions.Count);
             }
 
             Cursor.Position = origin;
@@ -1581,7 +1749,7 @@ finally { settings.Close(); }
             Equal(true, app.HandleButton(5, down: false, east));
             await Task.Yield();
             Equal(origin, Cursor.Position);
-            Equal(2, actions.Count);
+            Equal(3, actions.Count);
         }
         finally { Cursor.Position = originalPointer; }
     }
@@ -1634,6 +1802,9 @@ finally { settings.Close(); }
 
     [DllImport("user32.dll")]
     private static extern bool IsWindowVisible(nint window);
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int key);
 
     [DllImport("user32.dll")]
     private static extern nint WindowFromPoint(Point position);

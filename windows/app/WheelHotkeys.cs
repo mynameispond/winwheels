@@ -13,6 +13,7 @@ internal sealed class WheelHotkeys : NativeWindow, IDisposable
     private readonly Dictionary<Shortcut, int> ids = [];
     private Dictionary<int, WheelHotkey> registered = [];
     private ActiveHotkey? active;
+    private readonly HashSet<Keys> releasedBeforeSuspension = new();
     private nint hook;
     private int nextId;
 
@@ -107,10 +108,23 @@ internal sealed class WheelHotkeys : NativeWindow, IDisposable
 
     private nint HandleKeyboard(int code, nint message, nint data)
     {
-        if (code == 0 && active is { } current && ((int)message is 0x0101 or 0x0105))
+        if (code == 0)
         {
             var input = Marshal.PtrToStructure<KeyEvent>(data);
-            if (current.Releases((Keys)input.Key))
+            var key = (Keys)input.Key;
+            bool up = (int)message is 0x0101 or 0x0105;
+            if (input.ExtraInfo == ShortcutKeyboard.SuspensionTag)
+            {
+                // The hook sees the state just before this event. A physical key-up may
+                // have arrived between building the shortcut and processing SendInput.
+                if (up)
+                {
+                    if (IsKeyDown(key)) { releasedBeforeSuspension.Remove(key); }
+                    else { releasedBeforeSuspension.Add(key); }
+                }
+                else if (releasedBeforeSuspension.Remove(key)) { return 1; }
+            }
+            else if (up && active is { } current && current.Releases(key))
             {
                 active = null;
                 release(current.Chord);

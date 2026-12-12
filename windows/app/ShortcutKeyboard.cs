@@ -11,6 +11,7 @@ namespace MouseWheels
         private const uint KeyUp = 2;
         private const uint UseScanCode = 8;
         private const Keys MenuMaskKey = (Keys)0xE8;
+        internal static readonly nuint SuspensionTag = (nuint)Random.Shared.NextInt64(1, long.MaxValue);
 
         private static readonly (ShortcutModifiers Flag, Keys Default, Keys Left, Keys Right,
             ushort LeftScan, ushort RightScan)[] Modifiers =
@@ -72,8 +73,11 @@ namespace MouseWheels
             bool maskMenu = suspended.Exists(IsMenuModifier);
             var sequence = new List<KeyboardInput>();
             if (maskMenu) { AddMenuMask(sequence); }
-            foreach (KeyboardInput key in suspended)
+            for (int index = 0; index < suspended.Count; index++)
             {
+                KeyboardInput key = suspended[index];
+                key.ExtraInfo = SuspensionTag;
+                suspended[index] = key;
                 sequence.Add(Release(key));
             }
             foreach (Shortcut shortcut in shortcuts)
@@ -208,6 +212,7 @@ namespace MouseWheels
             [FieldOffset(8)] public ushort VirtualKey;
             [FieldOffset(10)] public ushort ScanCode;
             [FieldOffset(12)] public uint Flags;
+            [FieldOffset(24)] public nuint ExtraInfo;
         }
 
         [DllImport("user32.dll")]

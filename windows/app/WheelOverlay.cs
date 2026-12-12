@@ -2,7 +2,6 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
-using Microsoft.UI.Dispatching;
 using Windows.UI.ViewManagement;
 
 namespace MouseWheels;
@@ -12,7 +11,7 @@ internal sealed class WheelOverlay : NativeWindow, IDisposable
     private static readonly nint Topmost = new(-1);
     private const uint NoSize = 0x0001, NoMove = 0x0002, NoActivate = 0x0010, Show = 0x0040;
     private const uint PreviousWindow = 3, WindowCloaked = 14;
-    private const int CoverCheckInterval = 64;
+    private const int FrameInterval = 16;
     private const uint GetClientAreaAnimation = 0x1042;
 
     private readonly bool? animationsEnabled;
@@ -25,8 +24,8 @@ internal sealed class WheelOverlay : NativeWindow, IDisposable
     private WheelMotion? motion;
     private WheelCursorWindow? cursorWindow;
     private WheelFrame presentedFrame;
-    private long nextCoverCheck;
-    private DispatcherQueueTimer? timer;
+    // Drive the layered window from Win32 messages even before Settings is activated.
+    private readonly System.Windows.Forms.Timer timer = new() { Interval = FrameInterval };
     private Bitmap? backdrop, shadow, artwork, composite;
     private string[]? labels;
     private WheelIcon?[]? icons;
@@ -39,6 +38,11 @@ internal sealed class WheelOverlay : NativeWindow, IDisposable
     {
         this.animationsEnabled = animationsEnabled;
         this.transparencyEffectsEnabled = transparencyEffectsEnabled;
+        timer.Tick += AnimationTick;
+    }
+
+    private void CreateOverlayWindow()
+    {
         const int popup = unchecked((int)0x80000000);
         const int layered = 0x80000, transparent = 0x20, noActivate = 0x08000000, toolWindow = 0x80;
         CreateHandle(new CreateParams
@@ -53,10 +57,13 @@ internal sealed class WheelOverlay : NativeWindow, IDisposable
 
     internal WheelGeometry Open(Rectangle screen, IReadOnlyList<MouseAction> actions)
     {
+        double requestedAt = Now();
         WheelFrame? previous = motion is { IsClosing: true } ? presentedFrame : null;
         bool reuseGeometry = previous.HasValue && hostScreen == screen;
         try
         {
+            // At sign-in the desktop may still be initializing when the tray app starts.
+            if (Handle == 0) { CreateOverlayWindow(); }
             if (reuseGeometry)
             {
                 artwork?.Dispose();
@@ -109,13 +116,15 @@ internal sealed class WheelOverlay : NativeWindow, IDisposable
             cursorWindow.Prepare(wheel, actions);
             bool animate = animationsEnabled ?? (SystemParametersInfoW(GetClientAreaAnimation, 0, out bool enabled, 0) && enabled);
             double now = Now();
-            motion = new WheelMotion(animate, now, previous);
+            // Present visible pixels before centering the pointer, even if the first timer tick is delayed.
+            // Limit the initial advance to one frame and preserve the exact frame on an interrupted close.
+            double start = previous.HasValue ? now : now - Math.Clamp(now - requestedAt, 1d, FrameInterval);
+            motion = new WheelMotion(animate, start, previous);
             WheelFrame frame = motion.Measure(now);
             Paint(motion, frame);
             ShowOnTop();
             if (frame.Opacity > 0f) { cursorWindow.ShowAt(frame.Scale); }
-            nextCoverCheck = 0;
-            StartTimer();
+            timer.Start();
             return wheel;
         }
         catch
@@ -128,33 +137,54 @@ internal sealed class WheelOverlay : NativeWindow, IDisposable
     internal int? Select(Point position) => motion is { IsClosing: false } && cursorWindow?.Contains(position) == true
         ? wheel.SectorAt(position) : null;
 
+    internal int? SelectForRelease(Point position)
+    {
+        // Check before queuing the command. Raising the wheel here would hide a covered release.
+        int? slot = Select(position);
+        if (slot == null || !IsWindowVisible(Handle) || WindowFromPoint(position) != cursorWindow?.Handle)
+        {
+            return null;
+        }
+        // The pointer can still receive input when another window covers just the artwork.
+        return IsCovered(new Rectangle(position, new Size(1, 1))) ? null : slot;
+    }
+
     internal void RestoreIfCovered()
     {
-        long now = Environment.TickCount64;
-        if (now < nextCoverCheck) { return; }
-        nextCoverCheck = now + CoverCheckInterval;
+        // TrackPointer already runs once per frame while a trigger is held.
+        if (IsCovered(wheel.Bounds))
+        {
+            ShowOnTop();
+            cursorWindow?.RestoreZOrder();
+        }
+    }
 
+    private bool IsCovered(Rectangle area)
+    {
         nint pointer = cursorWindow?.Handle ?? 0;
         nint above = GetWindow(Handle, PreviousWindow);
-        if (above != 0 && above == pointer) { above = GetWindow(above, PreviousWindow); }
-        if (above == 0) { return; }
+        bool pointerAbove = pointer == 0 || !IsWindowVisible(pointer);
 
         // The desktop order can change during the scan, so stop if it visits a window twice.
         var visited = new HashSet<nint> { Handle };
         for (; above != 0 && visited.Add(above); above = GetWindow(above, PreviousWindow))
         {
-            if (above == pointer || !IsWindowVisible(above) || IsIconic(above)
+            if (above == pointer)
+            {
+                pointerAbove = true;
+                continue;
+            }
+            if (!IsWindowVisible(above) || IsIconic(above)
                 || !GetWindowRect(above, out WindowRect rect)
-                || !wheel.Bounds.IntersectsWith(Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom))
+                || !area.IntersectsWith(Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom))
                 || (DwmGetWindowAttribute(above, WindowCloaked, out int cloaked, sizeof(int)) == 0 && cloaked != 0))
             {
                 continue;
             }
 
-            ShowOnTop();
-            cursorWindow?.RestoreZOrder();
-            return;
+            return true;
         }
+        return !pointerAbove;
     }
 
     internal void Highlight(int? slot)
@@ -164,7 +194,7 @@ internal sealed class WheelOverlay : NativeWindow, IDisposable
         current.Highlight(slot, now);
         try
         {
-            if (current.Enabled) { StartTimer(); }
+            if (current.Enabled) { timer.Start(); }
             else { Paint(current, current.Measure(now)); }
         }
         catch
@@ -182,7 +212,7 @@ internal sealed class WheelOverlay : NativeWindow, IDisposable
         double now = Now();
         current.Highlight(slot, now);
         current.Close(now, presentedFrame.Opacity, presentedFrame.Scale);
-        try { StartTimer(); }
+        try { timer.Start(); }
         catch
         {
             Hide();
@@ -192,7 +222,7 @@ internal sealed class WheelOverlay : NativeWindow, IDisposable
 
     internal void Hide()
     {
-        timer?.Stop();
+        timer.Stop();
         cursorWindow?.Hide();
         if (Handle != 0) { ShowWindow(Handle, 0); }
         motion = null;
@@ -216,20 +246,7 @@ internal sealed class WheelOverlay : NativeWindow, IDisposable
         }
     }
 
-    private void StartTimer()
-    {
-        if (timer == null)
-        {
-            var dispatcher = DispatcherQueue.GetForCurrentThread()
-                ?? throw new InvalidOperationException("Wheel animations require a UI dispatcher.");
-            timer = dispatcher.CreateTimer();
-            timer.Interval = TimeSpan.FromMilliseconds(16);
-            timer.Tick += AnimationTick;
-        }
-        if (!timer.IsRunning) { timer.Start(); }
-    }
-
-    private void AnimationTick(DispatcherQueueTimer sender, object args)
+    private void AnimationTick(object? sender, EventArgs args)
     {
         if (motion is not { } current) { return; }
         try
@@ -242,7 +259,7 @@ internal sealed class WheelOverlay : NativeWindow, IDisposable
             }
             Paint(current, frame);
             if (!current.IsClosing && frame.Opacity > 0) { cursorWindow?.ShowAt(frame.Scale); }
-            if (!frame.IsAnimating) { sender.Stop(); }
+            if (!frame.IsAnimating) { timer.Stop(); }
         }
         catch (Exception error)
         {
@@ -314,12 +331,8 @@ internal sealed class WheelOverlay : NativeWindow, IDisposable
         shadow?.Dispose();
         shadow = null;
         cursorWindow?.Dispose();
-        if (timer != null)
-        {
-            timer.Tick -= AnimationTick;
-            timer = null;
-        }
-        DestroyHandle();
+        timer.Dispose();
+        if (Handle != 0) { DestroyHandle(); }
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -336,6 +349,9 @@ internal sealed class WheelOverlay : NativeWindow, IDisposable
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
+
+    [DllImport("user32.dll")]
+    private static extern nint WindowFromPoint(Point position);
 
     [DllImport("user32.dll")]
     private static extern nint GetWindow(nint window, uint command);

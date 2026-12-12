@@ -208,7 +208,7 @@ internal sealed class WheelApplication : IDisposable
     {
         if (pending is not { } session) { return; }
         pending = null;
-        int? slot = session == visible ? overlay.Select(position) : null;
+        int? slot = session == visible ? overlay.SelectForRelease(position) : null;
         nint foreground = GetForegroundWindow();
         dispatcher.TryEnqueue(() => FinishWheel(session, slot, foreground));
     }
